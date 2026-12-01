@@ -1140,6 +1140,8 @@ const [heatwaveViewDateKey, setHeatwaveViewDateKey] = useState(() => getTodayKey
 const [manualSelectedDate, setManualSelectedDate] = useState("");
 const [manualSelectedDateSavedToday, setManualSelectedDateSavedToday] = useState("");
   const [selectedTime, setSelectedTime] = useState("09:00");
+  const [riskMeetingSelectedDate, setRiskMeetingSelectedDate] = useState(() => getDefaultSelectedDateKey());
+  const [riskMeetingSelectedTime, setRiskMeetingSelectedTime] = useState("09:00");
   const [loginId, setLoginId] = useState("");
 const [loginPassword, setLoginPassword] = useState("");
 const [loginMessage, setLoginMessage] = useState("");
@@ -1837,7 +1839,7 @@ unsubscribeBuildingDetailImages();
   const timeOptions = useMemo(() => getTimeOptions(), []);
   const monthLabel = `${currentDate.getFullYear()}년 ${currentDate.getMonth() + 1}월`;
   const dayEntries = useMemo(() => entries.filter((entry) => entry.date === selectedDate).sort((a, b) => String(a.startTime).localeCompare(String(b.startTime))), [entries, selectedDate]);
-  const dayRiskMeetings = useMemo(() => riskMeetings.filter((item) => item.date === selectedDate).sort((a, b) => String(a.startTime).localeCompare(String(b.startTime))), [riskMeetings, selectedDate]);
+  const dayRiskMeetings = useMemo(() => riskMeetings.filter((item) => item.date === riskMeetingSelectedDate).sort((a, b) => String(a.startTime).localeCompare(String(b.startTime))), [riskMeetings, riskMeetingSelectedDate]);
   const unavailableTimes = useMemo(() => timeOptions.filter((time) => dayEntries.some((entry) => isTimeOverlapping(time, getEndTime(time), entry.startTime, entry.endTime))), [dayEntries, timeOptions]);
   const availableTimes = useMemo(() => timeOptions.filter((time) => !unavailableTimes.includes(time)), [timeOptions, unavailableTimes]);
   const effectiveSelectedTime = availableTimes.includes(selectedTime) ? selectedTime : availableTimes[0] || "";
@@ -4784,14 +4786,14 @@ const addRiskMeeting = async () => {
     return;
   }
 
-  if (!selectedDate || !selectedTime) {
+  if (!riskMeetingSelectedDate || !riskMeetingSelectedTime) {
     setRiskMeetingMessage("날짜와 시간을 입력하세요.");
     return;
   }
 
   const newRiskMeetingData = {
-    date: selectedDate,
-    startTime: selectedTime,
+    date: riskMeetingSelectedDate,
+    startTime: riskMeetingSelectedTime,
     companyName: currentUser.companyName,
     createdByUid: currentUser.uid,
     createdByName: currentUser.name,
@@ -4829,7 +4831,7 @@ const addRiskMeeting = async () => {
       action: "입력",
       page: "월간 위험성평가 회의 일정",
       target: currentUser.companyName || "",
-      detail: `${selectedDate} ${selectedTime}`,
+      detail: `${riskMeetingSelectedDate} ${riskMeetingSelectedTime}`,
     });
 
     setRiskMeetingMessage("일정이 등록되었습니다.");
@@ -4923,7 +4925,7 @@ const handleUpdateRiskMeeting = async () => {
 
     saveDemoRiskMeetings(nextRiskMeetings);
     setRiskMeetings(nextRiskMeetings);
-    setSelectedDate(editRiskMeetingPopup.date);
+    setRiskMeetingSelectedDate(editRiskMeetingPopup.date);
     setEditRiskMeetingPopup({
       open: false,
       entryId: "",
@@ -4954,7 +4956,7 @@ const handleUpdateRiskMeeting = async () => {
       detail: `${targetItem.date} ${targetItem.startTime} → ${editRiskMeetingPopup.date} ${editRiskMeetingPopup.startTime}`,
     });
 
-    setSelectedDate(editRiskMeetingPopup.date);
+    setRiskMeetingSelectedDate(editRiskMeetingPopup.date);
     setEditRiskMeetingPopup({
       open: false,
       entryId: "",
@@ -8173,7 +8175,18 @@ const posY = adjustedPosition?.y ?? marker.y;
     </div>
   );
 
-  const renderBottomCalendar = () => (
+  const renderBottomCalendar = (
+    calendarOptions?: {
+      activeDate?: string;
+      onSelectDate?: (key: string) => void;
+      items?: Array<{ id: string; date: string; startTime: string; companyName?: string }>;
+    }
+  ) => {
+    const activeDate = calendarOptions?.activeDate ?? selectedDate;
+    const handleSelectDate = calendarOptions?.onSelectDate ?? setSelectedDate;
+    const sourceItems = calendarOptions?.items ?? entries;
+
+    return (
   <Card className="rounded-[24px] border-0 bg-white shadow-sm">
     <CardHeader className="flex flex-row items-center justify-between">
       <CardTitle>월간 달력</CardTitle>
@@ -8217,13 +8230,13 @@ const posY = adjustedPosition?.y ?? marker.y;
           const key = formatDateKey(date);
           const isCurrentMonth = date.getMonth() === currentDate.getMonth();
           const isToday = key === todayKey;
-          const isSelected = key === selectedDate;
-          const cellEntries = entries.filter((entry) => entry.date === key);
+          const isSelected = key === activeDate;
+          const cellEntries = sourceItems.filter((entry) => entry.date === key);
 
           return (
             <button
               key={key}
-              onClick={() => setSelectedDate(key)}
+              onClick={() => handleSelectDate(key)}
               className={cn(
                 "min-h-[72px] rounded-xl border p-1.5 text-left transition sm:min-h-[82px] sm:p-2",
                 isSelected
@@ -8264,7 +8277,8 @@ const posY = adjustedPosition?.y ?? marker.y;
       </div>
     </CardContent>
   </Card>
-);
+    );
+  };
 
 const renderSectionMobileCards = (
   columns: string[],
@@ -11970,7 +11984,7 @@ const myComplete = myImageTarget &&
       onClick={() =>
         handleDownloadCaptureImage(
           riskMeetingCaptureRef,
-          `월간위험성평가회의일정-${selectedDate}`
+          `월간위험성평가회의일정-${riskMeetingSelectedDate}`
         )
       }
     >
@@ -11983,11 +11997,11 @@ const myComplete = myImageTarget &&
   </div>
 </div>
       <div className="grid gap-4 lg:grid-cols-[1.2fr_0.8fr] lg:gap-6"><div className="space-y-6"><div ref={riskMeetingCaptureRef} className="bg-white">
-  {renderBottomCalendar()}
-</div></div><div className="space-y-6"><Card className="rounded-[24px] border-0 shadow-sm"><CardHeader><CardTitle>일정 입력</CardTitle></CardHeader><CardContent className="space-y-4">{!currentUser ? <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50 p-6 text-sm text-slate-500">일정 등록은 승인된 계정으로 로그인한 뒤 사용할 수 있습니다.</div> : <><div className="grid gap-4 md:grid-cols-2"><div className="space-y-2"><label className="text-xs font-medium text-slate-600">일자 선택</label><Input type="date" value={selectedDate} onChange={(e) => setSelectedDate(e.target.value)} className="h-9" /></div><div className="space-y-2"><label className="text-xs font-medium text-slate-600">시작 시간 선택</label><select value={selectedTime} onChange={(e) => setSelectedTime(e.target.value)} className="flex h-10 w-full rounded-2xl border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100">{timeOptions.map((time) => <option key={time} value={time}>{time}</option>)}</select></div></div><div className="flex flex-wrap items-center justify-between gap-3"><div className="text-xs text-slate-500">작성자: {currentUser.name} · {currentUser.companyName} · {getRoleLabel(currentUser.role || "general")}</div><Button className="w-full lg:w-auto" onClick={addRiskMeeting}>일정 등록</Button></div></>}{riskMeetingMessage && (
+  {renderBottomCalendar({ activeDate: riskMeetingSelectedDate, onSelectDate: setRiskMeetingSelectedDate, items: riskMeetings })}
+</div></div><div className="space-y-6"><Card className="rounded-[24px] border-0 shadow-sm"><CardHeader><CardTitle>일정 입력</CardTitle></CardHeader><CardContent className="space-y-4">{!currentUser ? <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50 p-6 text-sm text-slate-500">일정 등록은 승인된 계정으로 로그인한 뒤 사용할 수 있습니다.</div> : <><div className="grid gap-4 md:grid-cols-2"><div className="space-y-2"><label className="text-xs font-medium text-slate-600">일자 선택</label><Input type="date" value={riskMeetingSelectedDate} onChange={(e) => setRiskMeetingSelectedDate(e.target.value)} className="h-9" /></div><div className="space-y-2"><label className="text-xs font-medium text-slate-600">시작 시간 선택</label><select value={riskMeetingSelectedTime} onChange={(e) => setRiskMeetingSelectedTime(e.target.value)} className="flex h-10 w-full rounded-2xl border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100">{timeOptions.map((time) => <option key={time} value={time}>{time}</option>)}</select></div></div><div className="flex flex-wrap items-center justify-between gap-3"><div className="text-xs text-slate-500">작성자: {currentUser.name} · {currentUser.companyName} · {getRoleLabel(currentUser.role || "general")}</div><Button className="w-full lg:w-auto" onClick={addRiskMeeting}>일정 등록</Button></div></>}{riskMeetingMessage && (
   <div className="text-sm text-slate-600">{riskMeetingMessage}</div>
 )}
-</CardContent></Card><Card className="rounded-[24px] border-0 shadow-sm"><CardHeader><CardTitle>선택 일자 등록 목록</CardTitle></CardHeader><CardContent className="space-y-3"><div><div className="text-sm text-slate-500">현재 선택 일자</div><div className="text-xl font-bold text-slate-900">{formatMonthDay(selectedDate)}</div></div>{dayRiskMeetings.length === 0 ? <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50 p-8 text-center text-sm text-slate-500">등록된 일정이 없습니다.</div> : dayRiskMeetings.map((entry) => <motion.div key={entry.id} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} className="rounded-2xl border border-slate-300 bg-white p-4 shadow-sm"><div className="flex items-start justify-between gap-4"><div><div className="text-base font-semibold text-slate-900">{entry.companyName}</div><div className="mt-1 text-sm text-slate-600">{formatMonthDay(entry.date)}</div><div className="mt-1 text-sm text-slate-600">{entry.startTime}</div><div className="mt-1 text-xs text-slate-500">작성자: {entry.createdByName || "-"} ({getRoleLabel(entry.createdByRole || "general")})</div></div><div className="flex shrink-0 gap-1">
+</CardContent></Card><Card className="rounded-[24px] border-0 shadow-sm"><CardHeader><CardTitle>선택 일자 등록 목록</CardTitle></CardHeader><CardContent className="space-y-3"><div><div className="text-sm text-slate-500">현재 선택 일자</div><div className="text-xl font-bold text-slate-900">{formatMonthDay(riskMeetingSelectedDate)}</div></div>{dayRiskMeetings.length === 0 ? <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50 p-8 text-center text-sm text-slate-500">등록된 일정이 없습니다.</div> : dayRiskMeetings.map((entry) => <motion.div key={entry.id} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} className="rounded-2xl border border-slate-300 bg-white p-4 shadow-sm"><div className="flex items-start justify-between gap-4"><div><div className="text-base font-semibold text-slate-900">{entry.companyName}</div><div className="mt-1 text-sm text-slate-600">{formatMonthDay(entry.date)}</div><div className="mt-1 text-sm text-slate-600">{entry.startTime}</div><div className="mt-1 text-xs text-slate-500">작성자: {entry.createdByName || "-"} ({getRoleLabel(entry.createdByRole || "general")})</div></div><div className="flex shrink-0 gap-1">
   <button
     type="button"
     onClick={(e) => {
