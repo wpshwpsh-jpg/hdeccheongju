@@ -58,6 +58,7 @@ const DEMO_MASTER_ID = "GH45";
 const DEMO_MASTER_PASSWORD = "2706";
 const DEMO_USERS_KEY = "demo-calendar-users";
 const DEMO_ENTRIES_KEY = "demo-calendar-entries";
+const DEMO_RISK_MEETINGS_KEY = "demo-risk-meetings";
 const ALL_BUILDING_LABEL = "전체";
 
 const SECTION1_COLUMNS = [ALL_BUILDING_LABEL, "101동", "102동", "103동", "104동", "114동", "115동", "116동", "117동", "상가"];
@@ -347,6 +348,22 @@ function saveDemoEntries(entries: Array<Record<string, unknown>>) {
   window.localStorage.setItem(DEMO_ENTRIES_KEY, JSON.stringify(entries));
 }
 
+function loadDemoRiskMeetings(): RiskMeetingItem[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(DEMO_RISK_MEETINGS_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveDemoRiskMeetings(riskMeetings: Array<Record<string, unknown>>) {
+  if (typeof window === "undefined") return;
+  window.localStorage.setItem(DEMO_RISK_MEETINGS_KEY, JSON.stringify(riskMeetings));
+}
+
 function createLocalId(prefix: string) {
   if (typeof crypto !== "undefined" && crypto.randomUUID) return `${prefix}-${crypto.randomUUID()}`;
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
@@ -370,6 +387,17 @@ type EntryItem = {
   date: string;
   startTime: string;
   endTime: string;
+  companyName?: string;
+  createdByUid?: string;
+  createdByName?: string;
+  createdByRole?: string;
+  createdAt?: string | null;
+};
+
+type RiskMeetingItem = {
+  id: string;
+  date: string;
+  startTime: string;
   companyName?: string;
   createdByUid?: string;
   createdByName?: string;
@@ -1092,6 +1120,7 @@ const storage = isConfigured ? getStorage() : null;
   const [currentUser, setCurrentUser] = useState<UserItem | null>(null);
   const [users, setUsers] = useState<UserItem[]>([]);
   const [entries, setEntries] = useState<EntryItem[]>([]);
+  const [riskMeetings, setRiskMeetings] = useState<RiskMeetingItem[]>([]);
 const [activityLogs, setActivityLogs] = useState<ActivityLogItem[]>([]);
 const [heatwaveImageSelectedCompanies, setHeatwaveImageSelectedCompanies] = useState<string[]>([]);
 const [heatwaveExcelSelectedCompanies, setHeatwaveExcelSelectedCompanies] = useState<string[]>([]);
@@ -1111,6 +1140,8 @@ const [heatwaveViewDateKey, setHeatwaveViewDateKey] = useState(() => getTodayKey
 const [manualSelectedDate, setManualSelectedDate] = useState("");
 const [manualSelectedDateSavedToday, setManualSelectedDateSavedToday] = useState("");
   const [selectedTime, setSelectedTime] = useState("09:00");
+  const [riskMeetingSelectedDate, setRiskMeetingSelectedDate] = useState(() => getDefaultSelectedDateKey());
+  const [riskMeetingSelectedTime, setRiskMeetingSelectedTime] = useState("09:00");
   const [loginId, setLoginId] = useState("");
 const [loginPassword, setLoginPassword] = useState("");
 const [loginMessage, setLoginMessage] = useState("");
@@ -1123,8 +1154,17 @@ const [loginLoading, setLoginLoading] = useState(false);
   const [signupMessage, setSignupMessage] = useState("");
   const [deleteNoticeOpen, setDeleteNoticeOpen] = useState(false);
 const [entryMessage, setEntryMessage] = useState("");
+const [riskMeetingMessage, setRiskMeetingMessage] = useState("");
 
 const [editEntryPopup, setEditEntryPopup] = useState({
+  open: false,
+  entryId: "",
+  date: "",
+  startTime: "09:00",
+  companyName: "",
+});
+
+const [editRiskMeetingPopup, setEditRiskMeetingPopup] = useState({
   open: false,
   entryId: "",
   date: "",
@@ -1433,7 +1473,7 @@ const overlayMarkerRefs = useRef<Record<string, HTMLDivElement | null>>({});
 const dabsCaptureRef = useRef<HTMLDivElement | null>(null);
 const soloWorkerCaptureRef = useRef<HTMLDivElement | null>(null);
 const heatSensitiveCaptureRef = useRef<HTMLDivElement | null>(null);
-const portfolioCaptureRef = useRef<HTMLDivElement | null>(null);const educationCaptureRef = useRef<HTMLDivElement | null>(null);
+const portfolioCaptureRef = useRef<HTMLDivElement | null>(null);const educationCaptureRef = useRef<HTMLDivElement | null>(null);const riskMeetingCaptureRef = useRef<HTMLDivElement | null>(null);
   const lastTouchTimeRef = useRef(0);
   const touchGestureRef = useRef({ moved: false, startX: 0, startY: 0 });
 
@@ -1669,6 +1709,7 @@ unsubscribeBuildingDetailImages();
     if (isDemoMode) {
       setUsers(loadDemoUsers());
       setEntries(loadDemoEntries());
+      setRiskMeetings(loadDemoRiskMeetings());
       setIsAuthReady(true);
       return undefined;
     }
@@ -1680,12 +1721,15 @@ unsubscribeBuildingDetailImages();
 
     let unsubscribeUsers = () => {};
     let unsubscribeEntries = () => {};
+    let unsubscribeRiskMeetings = () => {};
 
     const unsubscribeAuth = onAuthStateChanged(auth, async (firebaseUser) => {
       unsubscribeUsers();
       unsubscribeEntries();
+      unsubscribeRiskMeetings();
       setUsers([]);
       setEntries([]);
+      setRiskMeetings([]);
       setCurrentUser(null);
       setCurrentPage("menu");
 
@@ -1748,10 +1792,34 @@ unsubscribeBuildingDetailImages();
     setLoginMessage("일정 데이터를 불러오지 못했습니다.");
   }
 );
+        unsubscribeRiskMeetings = onSnapshot(
+  collection(db, "riskMeetings"),
+  (snapshot) =>
+    setRiskMeetings(
+      snapshot.docs
+        .map(
+          (item) =>
+            ({
+              id: item.id,
+              ...(item.data() as Omit<RiskMeetingItem, "id">),
+            }) satisfies RiskMeetingItem
+        )
+        .sort((a, b) => {
+          const dateCompare = String(a.date).localeCompare(String(b.date));
+          if (dateCompare !== 0) return dateCompare;
+          return String(a.startTime).localeCompare(String(b.startTime));
+        })
+    ),
+  (error) => {
+    console.log("RISK MEETINGS SNAPSHOT ERROR:", error);
+    setLoginMessage("일정 데이터를 불러오지 못했습니다.");
+  }
+);
       } catch {
         setCurrentUser(null);
         setUsers([]);
         setEntries([]);
+        setRiskMeetings([]);
         setLoginMessage("데이터를 불러오는 중 오류가 발생했습니다.");
       } finally {
         setIsAuthReady(true);
@@ -1762,6 +1830,7 @@ unsubscribeBuildingDetailImages();
       unsubscribeAuth();
       unsubscribeUsers();
       unsubscribeEntries();
+      unsubscribeRiskMeetings();
     };
   }, [auth, db, isConfigured, isDemoMode]);
 
@@ -1770,6 +1839,7 @@ unsubscribeBuildingDetailImages();
   const timeOptions = useMemo(() => getTimeOptions(), []);
   const monthLabel = `${currentDate.getFullYear()}년 ${currentDate.getMonth() + 1}월`;
   const dayEntries = useMemo(() => entries.filter((entry) => entry.date === selectedDate).sort((a, b) => String(a.startTime).localeCompare(String(b.startTime))), [entries, selectedDate]);
+  const dayRiskMeetings = useMemo(() => riskMeetings.filter((item) => item.date === riskMeetingSelectedDate).sort((a, b) => String(a.startTime).localeCompare(String(b.startTime))), [riskMeetings, riskMeetingSelectedDate]);
   const unavailableTimes = useMemo(() => timeOptions.filter((time) => dayEntries.some((entry) => isTimeOverlapping(time, getEndTime(time), entry.startTime, entry.endTime))), [dayEntries, timeOptions]);
   const availableTimes = useMemo(() => timeOptions.filter((time) => !unavailableTimes.includes(time)), [timeOptions, unavailableTimes]);
   const effectiveSelectedTime = availableTimes.includes(selectedTime) ? selectedTime : availableTimes[0] || "";
@@ -3698,6 +3768,7 @@ const handleDownloadSupplementWeekendExcel = () => {
   const menuItems = [
   { key: "dabs", title: "DAB's회의", description: "회의 관련 페이지로 이동", icon: MessageSquare },
   { key: "education", title: "교육일정", description: "현재 교육일정 페이지로 이동", icon: CalendarDays },
+  { key: "riskMeeting", title: "월간 위험성평가 회의 일정", description: "현재 월간 위험성평가 회의 일정 페이지로 이동", icon: ShieldCheck },
 { key: "heatwave", title: "혹서기", description: "혹서기 온습도계 업로드 현황 관리", icon: CalendarDays },
 { key: "supplementWork", title: "보충작업", description: "금일야간/명일조출, 명일·주말 보충작업 관리", icon: CalendarDays },
   ...(canManageApprovals
@@ -3711,6 +3782,7 @@ const handleDownloadSupplementWeekendExcel = () => {
 const menuItemTints: Record<string, { bg: string; text: string }> = {
   dabs: { bg: "bg-blue-50", text: "text-blue-600" },
   education: { bg: "bg-emerald-50", text: "text-emerald-600" },
+  riskMeeting: { bg: "bg-amber-50", text: "text-amber-600" },
   heatwave: { bg: "bg-orange-50", text: "text-orange-600" },
   supplementWork: { bg: "bg-purple-50", text: "text-purple-600" },
   approval: { bg: "bg-rose-50", text: "text-rose-600" },
@@ -4703,6 +4775,200 @@ const handleUpdateEntry = async () => {
   } catch (error: any) {
     console.log("ENTRY UPDATE ERROR:", error);
     setEntryMessage(error?.message || "일정 수정 중 오류가 발생했습니다.");
+  }
+};
+
+const addRiskMeeting = async () => {
+  setRiskMeetingMessage("");
+
+  if (!currentUser || currentUser.status !== "approved") {
+    setRiskMeetingMessage("승인된 계정만 일정을 등록할 수 있습니다.");
+    return;
+  }
+
+  if (!riskMeetingSelectedDate || !riskMeetingSelectedTime) {
+    setRiskMeetingMessage("날짜와 시간을 입력하세요.");
+    return;
+  }
+
+  const newRiskMeetingData = {
+    date: riskMeetingSelectedDate,
+    startTime: riskMeetingSelectedTime,
+    companyName: currentUser.companyName,
+    createdByUid: currentUser.uid,
+    createdByName: currentUser.name,
+    createdByRole: currentUser.role,
+    createdAt: new Date().toISOString(),
+  };
+
+  if (isDemoMode) {
+    const nextRiskMeetings = [
+      ...loadDemoRiskMeetings(),
+      {
+        id: createLocalId("demo-risk-meeting"),
+        ...newRiskMeetingData,
+      },
+    ];
+
+    saveDemoRiskMeetings(nextRiskMeetings);
+    setRiskMeetings(nextRiskMeetings);
+    setRiskMeetingMessage("일정이 등록되었습니다.");
+    return;
+  }
+
+  if (!db) {
+    setRiskMeetingMessage("Firebase 연결이 없습니다.");
+    return;
+  }
+
+  try {
+    await addDoc(collection(db, "riskMeetings"), {
+      ...newRiskMeetingData,
+      createdAt: serverTimestamp(),
+    });
+
+    await writeActivityLog({
+      action: "입력",
+      page: "월간 위험성평가 회의 일정",
+      target: currentUser.companyName || "",
+      detail: `${riskMeetingSelectedDate} ${riskMeetingSelectedTime}`,
+    });
+
+    setRiskMeetingMessage("일정이 등록되었습니다.");
+  } catch (error) {
+    console.log("RISK MEETING ADD ERROR:", error);
+    setRiskMeetingMessage("일정 등록 중 오류가 발생했습니다.");
+  }
+};
+
+  const deleteRiskMeeting = async (entryId: string) => {
+  setRiskMeetingMessage("");
+
+  if (!currentUser) {
+    setRiskMeetingMessage("로그인 후 삭제할 수 있습니다.");
+    return;
+  }
+
+  const targetItem = riskMeetings.find((item) => item.id === entryId);
+
+  if (!canDeleteOwnItem(targetItem)) {
+    setDeleteNoticeOpen(true);
+    setRiskMeetingMessage("본인이 입력한 일정만 삭제할 수 있습니다.");
+    return;
+  }
+
+  if (isDemoMode) {
+    const nextRiskMeetings = loadDemoRiskMeetings().filter((item) => item.id !== entryId);
+    saveDemoRiskMeetings(nextRiskMeetings);
+    setRiskMeetings(nextRiskMeetings);
+    setRiskMeetingMessage("일정이 삭제되었습니다.");
+    return;
+  }
+
+  if (!db) {
+    setRiskMeetingMessage("Firebase 연결이 없습니다.");
+    return;
+  }
+
+  try {
+    await deleteDoc(doc(db, "riskMeetings", entryId));
+
+    await writeActivityLog({
+      action: "삭제",
+      page: "월간 위험성평가 회의 일정",
+      target: targetItem?.companyName || "",
+      detail: `${targetItem?.date || ""} ${targetItem?.startTime || ""}`,
+    });
+
+    setRiskMeetingMessage("일정이 삭제되었습니다.");
+  } catch (error: any) {
+    console.log("RISK MEETING DELETE ERROR:", error);
+    setRiskMeetingMessage(error?.message || "일정 삭제 중 오류가 발생했습니다.");
+  }
+};
+
+const handleUpdateRiskMeeting = async () => {
+  if (!currentUser) {
+    setRiskMeetingMessage("로그인 후 수정할 수 있습니다.");
+    return;
+  }
+
+  if (!editRiskMeetingPopup.companyName.trim()) {
+    setRiskMeetingMessage("업체명을 입력하세요.");
+    return;
+  }
+
+  const targetItem = riskMeetings.find((item) => item.id === editRiskMeetingPopup.entryId);
+
+  if (!targetItem) {
+    setRiskMeetingMessage("수정할 일정을 찾을 수 없습니다.");
+    return;
+  }
+
+  if (!canDeleteOwnItem(targetItem)) {
+    setDeleteNoticeOpen(true);
+    setRiskMeetingMessage("본인이 입력한 일정만 수정할 수 있습니다.");
+    return;
+  }
+
+  if (isDemoMode) {
+    const nextRiskMeetings = loadDemoRiskMeetings().map((item) =>
+      item.id === editRiskMeetingPopup.entryId
+        ? {
+            ...item,
+            date: editRiskMeetingPopup.date,
+            startTime: editRiskMeetingPopup.startTime,
+            companyName: editRiskMeetingPopup.companyName.trim(),
+          }
+        : item
+    );
+
+    saveDemoRiskMeetings(nextRiskMeetings);
+    setRiskMeetings(nextRiskMeetings);
+    setRiskMeetingSelectedDate(editRiskMeetingPopup.date);
+    setEditRiskMeetingPopup({
+      open: false,
+      entryId: "",
+      date: "",
+      startTime: "09:00",
+      companyName: "",
+    });
+    setRiskMeetingMessage("일정이 수정되었습니다.");
+    return;
+  }
+
+  if (!db) {
+    setRiskMeetingMessage("Firebase 연결이 없습니다.");
+    return;
+  }
+
+  try {
+    await updateDoc(doc(db, "riskMeetings", editRiskMeetingPopup.entryId), {
+      date: editRiskMeetingPopup.date,
+      startTime: editRiskMeetingPopup.startTime,
+      companyName: editRiskMeetingPopup.companyName.trim(),
+    });
+
+    await writeActivityLog({
+      action: "수정",
+      page: "월간 위험성평가 회의 일정",
+      target: editRiskMeetingPopup.companyName.trim(),
+      detail: `${targetItem.date} ${targetItem.startTime} → ${editRiskMeetingPopup.date} ${editRiskMeetingPopup.startTime}`,
+    });
+
+    setRiskMeetingSelectedDate(editRiskMeetingPopup.date);
+    setEditRiskMeetingPopup({
+      open: false,
+      entryId: "",
+      date: "",
+      startTime: "09:00",
+      companyName: "",
+    });
+
+    setRiskMeetingMessage("일정이 수정되었습니다.");
+  } catch (error: any) {
+    console.log("RISK MEETING UPDATE ERROR:", error);
+    setRiskMeetingMessage(error?.message || "일정 수정 중 오류가 발생했습니다.");
   }
 };
 
@@ -7909,7 +8175,18 @@ const posY = adjustedPosition?.y ?? marker.y;
     </div>
   );
 
-  const renderBottomCalendar = () => (
+  const renderBottomCalendar = (
+    calendarOptions?: {
+      activeDate?: string;
+      onSelectDate?: (key: string) => void;
+      items?: Array<{ id: string; date: string; startTime: string; companyName?: string }>;
+    }
+  ) => {
+    const activeDate = calendarOptions?.activeDate ?? selectedDate;
+    const handleSelectDate = calendarOptions?.onSelectDate ?? setSelectedDate;
+    const sourceItems = calendarOptions?.items ?? entries;
+
+    return (
   <Card className="rounded-[24px] border-0 bg-white shadow-sm">
     <CardHeader className="flex flex-row items-center justify-between">
       <CardTitle>월간 달력</CardTitle>
@@ -7953,13 +8230,13 @@ const posY = adjustedPosition?.y ?? marker.y;
           const key = formatDateKey(date);
           const isCurrentMonth = date.getMonth() === currentDate.getMonth();
           const isToday = key === todayKey;
-          const isSelected = key === selectedDate;
-          const cellEntries = entries.filter((entry) => entry.date === key);
+          const isSelected = key === activeDate;
+          const cellEntries = sourceItems.filter((entry) => entry.date === key);
 
           return (
             <button
               key={key}
-              onClick={() => setSelectedDate(key)}
+              onClick={() => handleSelectDate(key)}
               className={cn(
                 "min-h-[72px] rounded-xl border p-1.5 text-left transition sm:min-h-[82px] sm:p-2",
                 isSelected
@@ -8000,7 +8277,8 @@ const posY = adjustedPosition?.y ?? marker.y;
       </div>
     </CardContent>
   </Card>
-);
+    );
+  };
 
 const renderSectionMobileCards = (
   columns: string[],
@@ -11617,6 +11895,150 @@ const myComplete = myImageTarget &&
     </div>
   );
 
+  const renderRiskMeetingPage = () => (
+    <div className="space-y-4 sm:space-y-6">
+      {renderTopBar()}
+{editRiskMeetingPopup.open && (
+  <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 p-3 sm:items-center sm:p-4">
+    <div className="w-full max-w-sm rounded-3xl bg-white p-4 shadow-2xl sm:p-6">
+      <div className="text-base font-semibold text-slate-900">월간 위험성평가 회의 일정 수정</div>
+
+      <div className="mt-4 space-y-2">
+        <label className="text-xs font-medium text-slate-600">일자 선택</label>
+        <Input
+          type="date"
+          value={editRiskMeetingPopup.date}
+          onChange={(e) =>
+            setEditRiskMeetingPopup((prev) => ({
+              ...prev,
+              date: e.target.value,
+            }))
+          }
+          className="h-9"
+        />
+      </div>
+
+      <div className="mt-4 space-y-2">
+        <label className="text-xs font-medium text-slate-600">업체명</label>
+        <Input
+          value={editRiskMeetingPopup.companyName}
+          onChange={(e) =>
+            setEditRiskMeetingPopup((prev) => ({
+              ...prev,
+              companyName: e.target.value,
+            }))
+          }
+          placeholder="업체명 입력"
+        />
+      </div>
+
+      <div className="mt-4 space-y-2">
+        <label className="text-xs font-medium text-slate-600">시작 시간 선택</label>
+        <select
+          value={editRiskMeetingPopup.startTime}
+          onChange={(e) =>
+            setEditRiskMeetingPopup((prev) => ({
+              ...prev,
+              startTime: e.target.value,
+            }))
+          }
+          className="flex h-10 w-full rounded-2xl border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+        >
+          {timeOptions.map((time) => (
+            <option key={time} value={time}>
+              {time}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      <div className="mt-5 flex flex-col gap-2 sm:flex-row sm:justify-end">
+        <Button
+          variant="outline"
+          className="w-full lg:w-auto"
+          onClick={() =>
+            setEditRiskMeetingPopup({
+              open: false,
+              entryId: "",
+              date: "",
+              startTime: "09:00",
+              companyName: "",
+            })
+          }
+        >
+          취소
+        </Button>
+
+        <Button className="w-full lg:w-auto" onClick={handleUpdateRiskMeeting}>
+          저장
+        </Button>
+      </div>
+    </div>
+  </div>
+)}
+      {deleteNoticeOpen && <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"><div className="w-full max-w-sm rounded-3xl bg-white p-6 shadow-2xl"><div className="text-lg font-semibold text-slate-900">안내</div><div className="mt-3 text-sm text-slate-600">삭제는 관리자에게 요청</div><div className="mt-6 flex justify-end"><Button onClick={() => setDeleteNoticeOpen(false)}>확인</Button></div></div></div>}
+      <div className="flex flex-wrap justify-between gap-3">
+  <div className="flex flex-wrap gap-2">
+    <Button
+      variant="outline"
+      onClick={() =>
+        handleDownloadCaptureImage(
+          riskMeetingCaptureRef,
+          `월간위험성평가회의일정-${riskMeetingSelectedDate}`
+        )
+      }
+    >
+      이미지 다운로드
+    </Button>
+
+    <Button variant="outline" onClick={() => setCurrentPage("menu")}>
+  메뉴로 돌아가기
+</Button>
+  </div>
+</div>
+      <div className="grid gap-4 lg:grid-cols-[1.2fr_0.8fr] lg:gap-6"><div className="space-y-6"><div ref={riskMeetingCaptureRef} className="bg-white">
+  {renderBottomCalendar({ activeDate: riskMeetingSelectedDate, onSelectDate: setRiskMeetingSelectedDate, items: riskMeetings })}
+</div></div><div className="space-y-6"><Card className="rounded-[24px] border-0 shadow-sm"><CardHeader><CardTitle>일정 입력</CardTitle></CardHeader><CardContent className="space-y-4">{!currentUser ? <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50 p-6 text-sm text-slate-500">일정 등록은 승인된 계정으로 로그인한 뒤 사용할 수 있습니다.</div> : <><div className="grid gap-4 md:grid-cols-2"><div className="space-y-2"><label className="text-xs font-medium text-slate-600">일자 선택</label><Input type="date" value={riskMeetingSelectedDate} onChange={(e) => setRiskMeetingSelectedDate(e.target.value)} className="h-9" /></div><div className="space-y-2"><label className="text-xs font-medium text-slate-600">시작 시간 선택</label><select value={riskMeetingSelectedTime} onChange={(e) => setRiskMeetingSelectedTime(e.target.value)} className="flex h-10 w-full rounded-2xl border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100">{timeOptions.map((time) => <option key={time} value={time}>{time}</option>)}</select></div></div><div className="flex flex-wrap items-center justify-between gap-3"><div className="text-xs text-slate-500">작성자: {currentUser.name} · {currentUser.companyName} · {getRoleLabel(currentUser.role || "general")}</div><Button className="w-full lg:w-auto" onClick={addRiskMeeting}>일정 등록</Button></div></>}{riskMeetingMessage && (
+  <div className="text-sm text-slate-600">{riskMeetingMessage}</div>
+)}
+</CardContent></Card><Card className="rounded-[24px] border-0 shadow-sm"><CardHeader><CardTitle>선택 일자 등록 목록</CardTitle></CardHeader><CardContent className="space-y-3"><div><div className="text-sm text-slate-500">현재 선택 일자</div><div className="text-xl font-bold text-slate-900">{formatMonthDay(riskMeetingSelectedDate)}</div></div>{dayRiskMeetings.length === 0 ? <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50 p-8 text-center text-sm text-slate-500">등록된 일정이 없습니다.</div> : dayRiskMeetings.map((entry) => <motion.div key={entry.id} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} className="rounded-2xl border border-slate-300 bg-white p-4 shadow-sm"><div className="flex items-start justify-between gap-4"><div><div className="text-base font-semibold text-slate-900">{entry.companyName}</div><div className="mt-1 text-sm text-slate-600">{formatMonthDay(entry.date)}</div><div className="mt-1 text-sm text-slate-600">{entry.startTime}</div><div className="mt-1 text-xs text-slate-500">작성자: {entry.createdByName || "-"} ({getRoleLabel(entry.createdByRole || "general")})</div></div><div className="flex shrink-0 gap-1">
+  <button
+    type="button"
+    onClick={(e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      setEditRiskMeetingPopup({
+        open: true,
+        entryId: entry.id,
+        date: entry.date,
+        startTime: entry.startTime,
+        companyName: entry.companyName || "",
+      });
+    }}
+    className="inline-flex h-10 items-center justify-center rounded-2xl px-3 text-xs font-semibold text-slate-500 hover:bg-slate-100 disabled:opacity-50"
+    disabled={!canDeleteOwnItem(entry)}
+    title="일정 수정"
+  >
+    수정
+  </button>
+
+  <button
+    type="button"
+    onClick={(e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      deleteRiskMeeting(entry.id);
+    }}
+    className="inline-flex h-10 w-10 items-center justify-center rounded-2xl text-slate-500 hover:bg-slate-100 hover:text-red-600 disabled:opacity-50"
+    disabled={!canDeleteOwnItem(entry)}
+    title="일정 삭제"
+  >
+    <Trash2 className="h-4 w-4" />
+  </button>
+</div></div></motion.div>)}</CardContent></Card></div></div>
+    </div>
+  );
+
   const formatActivityLogTime = (value: any) => {
   if (!value) return "-";
 
@@ -12836,6 +13258,8 @@ return (
   renderApprovalPage()
 ) : currentPage === "activityLog" ? (
   renderActivityLogPage()
+) : currentPage === "riskMeeting" ? (
+  renderRiskMeetingPage()
 ) : (
   renderEducationPage()
 )}
