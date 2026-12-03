@@ -1462,6 +1462,11 @@ const [heatSensitiveCompanyFilter, setHeatSensitiveCompanyFilter] = useState("")
 const [isCapturingImage, setIsCapturingImage] = useState(false);
 const [companyListPopupOpen, setCompanyListPopupOpen] = useState(false);
 const [manualPopup, setManualPopup] = useState<{ src: string; label: string } | null>(null);
+const [isTranslatingDownload, setIsTranslatingDownload] = useState(false);
+const [downloadLangPopup, setDownloadLangPopup] = useState<{
+  open: boolean;
+  action: ((lang: string) => void) | null;
+}>({ open: false, action: null });
 
 const [adjustedOverlayPositions, setAdjustedOverlayPositions] = useState<
   Record<string, { x: number; y: number }>
@@ -4434,15 +4439,110 @@ useLayoutEffect(() => {
     window.removeEventListener("resize", recomputeOverlayPositions);
     window.removeEventListener("orientationchange", recomputeOverlayPositions);
   };
-}, [activeDabsKey, selectedDate, dabsOverlays, dabsImages, buildingDetailImages, selectedBuildingDetail, isCapturingImage]);
+}, [activeDabsKey, selectedDate, dabsOverlays, dabsImages, buildingDetailImages, selectedBuildingDetail, isCapturingImage, currentPage]);
 
   const vibrateBriefly = () => {
   if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") navigator.vibrate(25);
 };
 
+// 이미지 다운로드 시 선택 가능한 번역 언어 목록.
+// "ko"는 번역 없이 원본 그대로 저장.
+const DOWNLOAD_LANGUAGES: Array<{ code: string; label: string }> = [
+  { code: "ko", label: "한국어 (원본)" },
+  { code: "en", label: "English (영어)" },
+  { code: "zh", label: "中文 (중국어)" },
+  { code: "vi", label: "Tiếng Việt (베트남어)" },
+  { code: "my", label: "မြန်မာ (미얀마어)" },
+];
+
+// 캡처 대상(target) 아래의 번역 가능한 텍스트 노드를 모두 수집.
+// script/style 태그 내부, 공백뿐인 텍스트는 제외.
+const collectTranslatableTextNodes = (root: HTMLElement): Text[] => {
+  if (typeof document === "undefined") return [];
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+    acceptNode: (node) => {
+      const value = node.nodeValue;
+      if (!value || !value.trim()) return NodeFilter.FILTER_REJECT;
+      const parentTag = node.parentElement?.tagName;
+      if (parentTag === "SCRIPT" || parentTag === "STYLE") return NodeFilter.FILTER_REJECT;
+      return NodeFilter.FILTER_ACCEPT;
+    },
+  });
+  const nodes: Text[] = [];
+  let current = walker.nextNode();
+  while (current) {
+    nodes.push(current as Text);
+    current = walker.nextNode();
+  }
+  return nodes;
+};
+
+// 서버의 /api/translate 라우트를 통해 문자열 목록을 일괄 번역.
+// 실패하거나 target이 "ko"이면 원문을 그대로 반환.
+const translateTextList = async (texts: string[], target: string): Promise<string[]> => {
+  if (target === "ko" || texts.length === 0) return texts;
+  try {
+    const res = await fetch("/api/translate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ texts, target }),
+    });
+    if (!res.ok) return texts;
+    const data = await res.json();
+    if (!Array.isArray(data?.translations) || data.translations.length !== texts.length) return texts;
+    return data.translations.map((value: unknown, index: number) =>
+      typeof value === "string" && value.trim() ? value : texts[index]
+    );
+  } catch (error) {
+    console.log("TRANSLATE API ERROR:", error);
+    return texts;
+  }
+};
+
+// target 영역의 텍스트를 선택한 언어로 임시 치환하고,
+// 원래 텍스트로 되돌리는 복원 함수를 반환.
+// (캡처 직전에 호출 -> toJpeg 캡처 -> 복원 함수 호출, 순서로 사용)
+const applyTemporaryTranslation = async (
+  root: HTMLElement,
+  target: string
+): Promise<() => void> => {
+  if (target === "ko") return () => {};
+
+  const nodes = collectTranslatableTextNodes(root);
+  if (nodes.length === 0) return () => {};
+
+  const originals = nodes.map((node) => node.nodeValue ?? "");
+  const uniqueTexts = Array.from(new Set(originals.map((text) => text.trim()).filter(Boolean)));
+  const translatedUnique = await translateTextList(uniqueTexts, target);
+  const translationMap = new Map(uniqueTexts.map((text, index) => [text, translatedUnique[index] ?? text]));
+
+  nodes.forEach((node, index) => {
+    const original = originals[index];
+    const trimmed = original.trim();
+    if (!trimmed) return;
+    const translated = translationMap.get(trimmed);
+    if (translated && translated !== trimmed) {
+      node.nodeValue = original.replace(trimmed, translated);
+    }
+  });
+
+  return () => {
+    nodes.forEach((node, index) => {
+      node.nodeValue = originals[index];
+    });
+  };
+};
+
+// "이미지 다운로드" 버튼 클릭 시 언어 선택 팝업을 띄우고,
+// 사용자가 언어를 고르면 넘겨받은 downloadAction을 그 언어로 실행.
+const requestImageDownload = (downloadAction: (lang: string) => void) => {
+  setDownloadLangPopup({ open: true, action: downloadAction });
+};
+
 const handleDownloadCaptureImage = async (
   targetRef: React.RefObject<HTMLDivElement | null>,
-  fileName: string
+  fileName: string,
+  lang: string = "ko"
 ) => {
   const target = targetRef.current;
 
@@ -4452,6 +4552,7 @@ const handleDownloadCaptureImage = async (
   }
 
   let titleEl: HTMLDivElement | null = null;
+  let restoreTranslation: (() => void) | null = null;
 
   try {
 
@@ -4459,6 +4560,7 @@ const handleDownloadCaptureImage = async (
 await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
 await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
 
+    const langSuffix = lang === "ko" ? "" : `-${lang}`;
     const safeFileName = fileName.replace(/[\\/:*?"<>|]/g, "-");
 
     titleEl = document.createElement("div");
@@ -4466,6 +4568,13 @@ await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
     titleEl.style.cssText =
       "padding:10px 4px 18px;font-size:20px;line-height:1.3;font-weight:700;color:#0f172a;text-align:center;background-color:#ffffff;";
     target.insertBefore(titleEl, target.firstChild);
+
+    if (lang !== "ko") {
+      setIsTranslatingDownload(true);
+      restoreTranslation = await applyTemporaryTranslation(target, lang);
+      setIsTranslatingDownload(false);
+      await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
+    }
 
     const image = await toJpeg(target, {
       cacheBust: true,
@@ -4479,7 +4588,7 @@ await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
 
     const link = document.createElement("a");
     link.href = image;
-    link.download = `${safeFileName}.png`;
+    link.download = `${safeFileName}${langSuffix}.png`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -4487,9 +4596,11 @@ await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
     console.log("IMAGE DOWNLOAD ERROR:", error);
     alert("이미지 저장 중 오류가 발생했습니다. 콘솔을 확인하세요.");
   } finally {
+    restoreTranslation?.();
     if (titleEl && titleEl.parentNode) {
       titleEl.parentNode.removeChild(titleEl);
     }
+    setIsTranslatingDownload(false);
     setIsCapturingImage(false);
   }
 };
@@ -4499,11 +4610,13 @@ const waitForNextPaint = async () => {
   await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
 };
 
-const handleDownloadPortfolioImages = async () => {
+const handleDownloadPortfolioImages = async (lang: string = "ko") => {
   if (portfolioSlides.length === 0) {
     alert("저장할 발표 페이지가 없습니다.");
     return;
   }
+
+  const langSuffix = lang === "ko" ? "" : `-${lang}`;
 
   setIsExportingPortfolioImages(true);
   setIsCapturingImage(true);
@@ -4523,6 +4636,14 @@ const handleDownloadPortfolioImages = async () => {
       const slide = portfolioSlides[index];
       const safeLabel = String(slide.label || `page-${index + 1}`).replace(/[\\/:*?"<>|]/g, "-");
 
+      let restoreTranslation: (() => void) | null = null;
+      if (lang !== "ko") {
+        setIsTranslatingDownload(true);
+        restoreTranslation = await applyTemporaryTranslation(target, lang);
+        setIsTranslatingDownload(false);
+        await waitForNextPaint();
+      }
+
       const image = await toJpeg(target, {
         cacheBust: true,
         quality: 0.9,
@@ -4533,9 +4654,11 @@ const handleDownloadPortfolioImages = async () => {
         },
       });
 
+      restoreTranslation?.();
+
       const link = document.createElement("a");
       link.href = image;
-      link.download = `${String(index + 1).padStart(2, "0")}-${safeLabel}-${selectedDate}.jpg`;
+      link.download = `${String(index + 1).padStart(2, "0")}-${safeLabel}-${selectedDate}${langSuffix}.jpg`;
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
@@ -4548,6 +4671,7 @@ const handleDownloadPortfolioImages = async () => {
   } finally {
     setIsExportingPortfolioImages(false);
 setIsCapturingImage(false);
+setIsTranslatingDownload(false);
 setCurrentPage("menu");
 setPortfolioSlideIndex(0);
   }
@@ -7530,8 +7654,15 @@ handleAddEquipmentArrowPoint(point);
   targetKey = activeDabsKey,
   fillHeight = false,
   compactMarkers = false,
-  isFullscreenViewer = false
+  isFullscreenViewer = false,
+  // 포트폴리오(보고서) 슬라이드처럼, 같은 마커를 메인 편집 화면과 다른 크기/배율로
+  // "추가로" 보여주기만 하는 렌더링인지 여부. 이 값이 true면 겹침방지 계산용 공유 ref
+  // (imageAreaRef/overlayMarkerRefs)에 절대 기록하지 않는다 — 기록을 허용하면 메인 편집
+  // 화면과 다른 해상도/크기로 측정된 말풍선 크기가 겹침방지 계산에 섞여 들어가,
+  // 실제 보이는 말풍선 크기와 겹침방지 구역이 어긋나는 원인이 된다.
+  isSecondaryView = false
 ) => {
+  const skipPositionTracking = isFullscreenViewer || isSecondaryView;
   const overlayBundle = getOverlayBundle(targetKey);
     const markers = overlayBundle.markers || [];
 const arrows = overlayBundle.arrows || [];
@@ -7627,7 +7758,7 @@ return (
     className={isFullscreenViewer ? "flex min-h-0 w-full flex-1 items-center justify-center" : "contents"}
   >
   <div
-    ref={isFullscreenViewer ? fsImageAreaRef : imageAreaRef}
+    ref={isFullscreenViewer ? fsImageAreaRef : (isSecondaryView ? undefined : imageAreaRef)}
     className={cn(
       "relative overflow-hidden rounded-xl border border-slate-300 bg-slate-50 touch-none md:rounded-2xl",
       fillHeight ? "inline-flex max-h-full max-w-full items-center justify-center" : "w-full"
@@ -7781,7 +7912,7 @@ const posY = adjustedPosition?.y ?? marker.y;
                 <div
   key={marker.id}
   ref={(element) => {
-    if (!isFullscreenViewer) {
+    if (!skipPositionTracking) {
       overlayMarkerRefs.current[markerKey] = element;
     }
   }}
@@ -8138,7 +8269,7 @@ const posY = adjustedPosition?.y ?? marker.y;
           <div className="flex flex-col gap-2 sm:flex-row">
   <Button
     variant="outline"
-    onClick={handleDownloadPortfolioImages}
+    onClick={() => requestImageDownload((lang) => handleDownloadPortfolioImages(lang))}
     disabled={isExportingPortfolioImages}
   >
     {isExportingPortfolioImages ? "저장 중..." : "발표 이미지 저장"}
@@ -9441,9 +9572,12 @@ return (
     <Button
       variant="outline"
       onClick={() =>
-        handleDownloadCaptureImage(
-          dabsCaptureRef,
-          `${activeDabsTab.label}-${selectedDate}`
+        requestImageDownload((lang) =>
+          handleDownloadCaptureImage(
+            dabsCaptureRef,
+            `${activeDabsTab.label}-${selectedDate}`,
+            lang
+          )
         )
       }
     >
@@ -11016,7 +11150,7 @@ const renderPortfolioPage = () => {
 <div className="min-h-0 flex-1 bg-white text-slate-900">
         {slide.type === "overlay" && (
   <div className="flex h-full w-full items-center justify-center overflow-hidden bg-white p-4">
-    {renderOverlayImage(dabsImages?.equipmentFlow, true, slide.key, true, true)}
+    {renderOverlayImage(dabsImages?.equipmentFlow, true, slide.key, true, true, false, true)}
   </div>
 )}
 
@@ -11024,7 +11158,7 @@ const renderPortfolioPage = () => {
   <div className="flex h-full w-full items-center justify-center overflow-hidden bg-white p-4">
   <div className="flex w-full max-h-full flex-col gap-3 lg:flex-row lg:items-stretch">
     <div className="lg:w-3/5">
-      {renderOverlayImage(dabsImages?.highRisk, true, "highRisk", false, true)}
+      {renderOverlayImage(dabsImages?.highRisk, true, "highRisk", false, true, false, true)}
     </div>
 
     <div className="flex min-h-0 flex-col lg:w-2/5">
@@ -11455,9 +11589,12 @@ const myComplete = myImageTarget &&
                 <Button
                   variant="outline"
                   onClick={() =>
-                    handleDownloadCaptureImage(
-                      heatSensitiveCaptureRef,
-                      `고령자관리-${selectedDate}`
+                    requestImageDownload((lang) =>
+                      handleDownloadCaptureImage(
+                        heatSensitiveCaptureRef,
+                        `고령자관리-${selectedDate}`,
+                        lang
+                      )
                     )
                   }
                 >
@@ -11837,9 +11974,12 @@ const myComplete = myImageTarget &&
     <Button
       variant="outline"
       onClick={() =>
-        handleDownloadCaptureImage(
-          educationCaptureRef,
-          `교육일정-${selectedDate}`
+        requestImageDownload((lang) =>
+          handleDownloadCaptureImage(
+            educationCaptureRef,
+            `교육일정-${selectedDate}`,
+            lang
+          )
         )
       }
     >
@@ -11982,9 +12122,12 @@ const myComplete = myImageTarget &&
     <Button
       variant="outline"
       onClick={() =>
-        handleDownloadCaptureImage(
-          riskMeetingCaptureRef,
-          `월간위험성평가회의일정-${riskMeetingSelectedDate}`
+        requestImageDownload((lang) =>
+          handleDownloadCaptureImage(
+            riskMeetingCaptureRef,
+            `월간위험성평가회의일정-${riskMeetingSelectedDate}`,
+            lang
+          )
         )
       }
     >
@@ -13238,6 +13381,51 @@ return (
               저장 후 위치 수정
             </Button>
           </div>
+        </div>
+      </div>
+    )}
+
+    {downloadLangPopup.open && (
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+        <div className="w-full max-w-sm rounded-3xl bg-white p-6 shadow-2xl">
+          <div className="text-lg font-semibold text-slate-900">다운로드 언어 선택</div>
+          <div className="mt-2 text-sm text-slate-500">
+            이미지로 저장할 언어를 선택하세요. 한국어가 아닌 언어를 선택하면 자동으로 번역해서 저장합니다.
+          </div>
+
+          <div className="mt-4 grid grid-cols-1 gap-2">
+            {DOWNLOAD_LANGUAGES.map((option) => (
+              <Button
+                key={option.code}
+                variant="outline"
+                className="w-full justify-start"
+                onClick={() => {
+                  const action = downloadLangPopup.action;
+                  setDownloadLangPopup({ open: false, action: null });
+                  action?.(option.code);
+                }}
+              >
+                {option.label}
+              </Button>
+            ))}
+          </div>
+
+          <div className="mt-4 flex justify-end">
+            <Button
+              variant="ghost"
+              onClick={() => setDownloadLangPopup({ open: false, action: null })}
+            >
+              취소
+            </Button>
+          </div>
+        </div>
+      </div>
+    )}
+
+    {isTranslatingDownload && (
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+        <div className="rounded-2xl bg-white px-6 py-4 text-sm font-medium text-slate-700 shadow-2xl">
+          번역 중입니다. 잠시만 기다려주세요...
         </div>
       </div>
     )}
