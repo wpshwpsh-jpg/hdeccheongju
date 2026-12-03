@@ -1468,9 +1468,14 @@ const [downloadLangPopup, setDownloadLangPopup] = useState<{
   action: ((lang: string) => void) | null;
 }>({ open: false, action: null });
 
-const [adjustedOverlayPositions, setAdjustedOverlayPositions] = useState<
-  Record<string, { x: number; y: number }>
->({});
+// 사용자가 "위치 수정"으로 직접 탭한 자리는 항상 그대로 적용한다(자동으로 밀어내지 않음).
+// 겹침방지는 오직 "새로 만드는" 말풍선이 기존 말풍선과 완전히 겹쳐 안 보이는 것만 막기 위해,
+// 생성 직후 딱 한 번만 "필요하면" 위치를 보정한다 — 방금 만든 마커의 key를 여기 담아두면
+// 아래 useLayoutEffect가 그 마커 하나에 대해서만 한 번 실행되고 즉시 비운다.
+const [pendingNewOverlayMarker, setPendingNewOverlayMarker] = useState<{
+  targetKey: string;
+  markerId: string;
+} | null>(null);
 
 const overlayMarkerRefs = useRef<Record<string, HTMLDivElement | null>>({});
 // 말풍선 위에 뜨는 "수정/삭제" 버튼 오버레이의 DOM ref.
@@ -4300,193 +4305,181 @@ const handleFsTouchEnd = (event: React.TouchEvent<HTMLDivElement>) => {
   }
 };
 
+// 말풍선(+버튼 오버레이)의 "실제 보이는/클릭되는" 크기를, 확대/축소(zoom)에 영향받지 않는
+// 레이아웃 좌표(offsetWidth/offsetHeight/offsetLeft/offsetTop)로 측정한다. 버튼 오버레이는
+// 말풍선과 같은 position:absolute 마커 wrapper의 형제이므로 offsetParent가 같아서
+// offsetLeft/offsetTop을 바로 더해 합집합(실제 전체 영역)을 구할 수 있다. 결과는 말풍선
+// 중심 기준 상하좌우 비대칭 여유공간(leftExt/rightExt/topExt/bottomExt)으로 반환한다 —
+// 버튼이 우측 상단으로만 튀어나와 있으므로 보통 rightExt/topExt가 더 크다.
+const measureMarkerExtents = (
+  markerElement: HTMLDivElement,
+  buttonElement: HTMLDivElement | null
+) => {
+  const bubbleWidth = markerElement.offsetWidth;
+  const bubbleHeight = markerElement.offsetHeight;
+  const anchorX = bubbleWidth / 2;
+  const anchorY = bubbleHeight / 2;
+
+  let unionLeft = 0;
+  let unionTop = 0;
+  let unionRight = bubbleWidth;
+  let unionBottom = bubbleHeight;
+
+  if (buttonElement) {
+    const btnLeft = buttonElement.offsetLeft;
+    const btnTop = buttonElement.offsetTop;
+    const btnRight = btnLeft + buttonElement.offsetWidth;
+    const btnBottom = btnTop + buttonElement.offsetHeight;
+    unionLeft = Math.min(unionLeft, btnLeft);
+    unionTop = Math.min(unionTop, btnTop);
+    unionRight = Math.max(unionRight, btnRight);
+    unionBottom = Math.max(unionBottom, btnBottom);
+  }
+
+  return {
+    leftExt: anchorX - unionLeft,
+    rightExt: unionRight - anchorX,
+    topExt: anchorY - unionTop,
+    bottomExt: unionBottom - anchorY,
+  };
+};
+
+// --- 겹침방지는 "새로 만든" 말풍선이 기존 말풍선과 완전히 포개져 안 보이는 것만 막기 위한
+// 1회성 보정이다. 사용자가 "위치 수정"으로 직접 탭한 자리는 이 효과를 전혀 거치지 않고
+// marker.x/marker.y가 그대로 화면에 반영된다(렌더링 쪽에서 adjustedOverlayPositions 같은
+// 별도 오버라이드를 전혀 쓰지 않음) — 이전 방식처럼 "탭한 자리와 다른 곳으로 튕겨나가는"
+// 문제 자체가 구조적으로 발생하지 않는다. pendingNewOverlayMarker가 설정된 "그 마커 하나"에
+// 대해서만 겹침 여부를 확인하고, 겹칠 때만 가까운 빈 자리를 찾아 한 번 옮긴 뒤 즉시 비운다.
 useLayoutEffect(() => {
-  const isImageTab =
-    activeDabsKey === "highRisk" ||
-    activeDabsKey === "equipmentFlow" ||
-    (activeDabsKey === "buildingDetail" && !!selectedBuildingDetail);
-  const overlayTargetKey =
-    activeDabsKey === "buildingDetail" && selectedBuildingDetail
-      ? `buildingDetail::${selectedBuildingDetail}`
-      : activeDabsKey;
+  if (!pendingNewOverlayMarker) return;
+
+  const { targetKey: newTargetKey, markerId: newMarkerId } = pendingNewOverlayMarker;
   const imageArea = imageAreaRef.current;
 
-  if (!isImageTab || !imageArea) {
-    setAdjustedOverlayPositions({});
+  if (!imageArea) {
+    setPendingNewOverlayMarker(null);
     return;
   }
 
-  // --- 겹침방지 계산: "실제 보이는/클릭되는 사각형"과 "겹침방지 구역"을 항상 일치시키기 위한
-  // 두 가지 핵심 수정 (기존 방식의 근본 원인 2가지를 모두 해결):
-  //
-  // 1) 기존에는 getBoundingClientRect()로 "화면에 그려진(확대/축소 적용된) 크기"를 읽은 뒤
-  //    overlayZoomRef.current로 나눠서 "확대 1배 기준 크기"로 역산했다. 그런데 확대배율 state가
-  //    바뀌는 렌더와, 다른 의존값(마커 추가/삭제 등)이 바뀌어 이 계산이 다시 도는 렌더가 같은
-  //    타이밍에 겹치면, 실제 화면에는 이미 "새 확대배율"이 적용된 크기가 그려져 있는데
-  //    overlayZoomRef는 아직 "이전 확대배율"일 수 있어 계산이 어긋난다(확대배율은 useEffect로
-  //    한 박자 늦게 동기화되기 때문). offsetWidth/offsetHeight는 애초에 CSS transform(확대/축소)의
-  //    영향을 받지 않는 "레이아웃 상의 크기"라서, 이 나눗셈/동기화 자체가 필요 없어진다.
-  //
-  // 2) 기존에는 말풍선 본문(bubble)만 측정했지만, 실제 화면에는 그 위에 "수정/삭제" 버튼이
-  //    우측 상단으로 튀어나와 있고 이 버튼도 눈에 보이고 클릭도 되는 영역이다. 버튼까지 포함한
-  //    실제 영역을 겹침방지 기준으로 삼기 위해, 버튼 오버레이(overlayButtonRefs)의 위치/크기도
-  //    함께 측정해서 "말풍선 중심 기준 상하좌우 비대칭 여유공간(leftExt/rightExt/topExt/bottomExt)"
-  //    으로 계산한다. 버튼이 없는(권한 없는) 마커는 기존과 동일하게 좌우/상하 대칭이 된다.
-  const measureMarkerExtents = (
-    markerElement: HTMLDivElement,
-    buttonElement: HTMLDivElement | null
-  ) => {
-    const bubbleWidth = markerElement.offsetWidth;
-    const bubbleHeight = markerElement.offsetHeight;
-    const anchorX = bubbleWidth / 2;
-    const anchorY = bubbleHeight / 2;
+  const overlayBundle = getOverlayBundle(newTargetKey);
+  const markers = overlayBundle.markers || [];
+  const newMarker = markers.find((marker) => marker.id === newMarkerId);
+  const newMarkerKey = `${newTargetKey}-${newMarkerId}`;
+  const newMarkerElement = overlayMarkerRefs.current[newMarkerKey];
 
-    let unionLeft = 0;
-    let unionTop = 0;
-    let unionRight = bubbleWidth;
-    let unionBottom = bubbleHeight;
+  if (!newMarker || !newMarkerElement) {
+    // 새 마커가 아직 이 탭/화면에 마운트되지 않은 상태(탭을 바로 옮긴 경우 등) -
+    // 다음에 실제로 마운트될 때 다시 시도되도록 pending 상태를 유지한다.
+    return;
+  }
 
-    // 버튼 오버레이는 말풍선(overlayMarkerRefs) 엘리먼트의 형제이며, 둘 다 같은
-    // position:absolute 마커 wrapper의 자식이므로 offsetParent가 서로 같아
-    // offsetLeft/offsetTop을 바로 비교(합집합 계산)할 수 있다.
-    if (buttonElement) {
-      const btnLeft = buttonElement.offsetLeft;
-      const btnTop = buttonElement.offsetTop;
-      const btnRight = btnLeft + buttonElement.offsetWidth;
-      const btnBottom = btnTop + buttonElement.offsetHeight;
-      unionLeft = Math.min(unionLeft, btnLeft);
-      unionTop = Math.min(unionTop, btnTop);
-      unionRight = Math.max(unionRight, btnRight);
-      unionBottom = Math.max(unionBottom, btnBottom);
-    }
+  const areaRect = imageArea.getBoundingClientRect();
+  if (!areaRect.width || !areaRect.height) {
+    setPendingNewOverlayMarker(null);
+    return;
+  }
 
-    return {
-      leftExt: anchorX - unionLeft,
-      rightExt: unionRight - anchorX,
-      topExt: anchorY - unionTop,
-      bottomExt: unionBottom - anchorY,
-    };
-  };
+  const padding = 9;
+  const gap = 2;
 
-  const recomputeOverlayPositions = () => {
-    const overlayBundle = getOverlayBundle(overlayTargetKey);
-    const markers = overlayBundle.markers || [];
-    const areaRect = imageArea.getBoundingClientRect();
+  const newButtonElement = overlayButtonRefs.current[newMarkerKey] || null;
+  const ext = measureMarkerExtents(newMarkerElement, newButtonElement);
 
-    if (!areaRect.width || !areaRect.height || markers.length === 0) {
-      setAdjustedOverlayPositions({});
-      return;
-    }
+  const clampCenter = (centerX: number, centerY: number) => ({
+    x: Math.min(Math.max(centerX, ext.leftExt + padding), areaRect.width - ext.rightExt - padding),
+    y: Math.min(Math.max(centerY, ext.topExt + padding), areaRect.height - ext.bottomExt - padding),
+  });
 
-    const padding = 9;
-    const gap = 2;
-    const placedRects: Array<{ left: number; top: number; right: number; bottom: number }> = [];
-    const nextPositions: Record<string, { x: number; y: number }> = {};
+  const rectFromCenter = (centerX: number, centerY: number) => ({
+    left: centerX - ext.leftExt,
+    top: centerY - ext.topExt,
+    right: centerX + ext.rightExt,
+    bottom: centerY + ext.bottomExt,
+  });
 
-    type Extent = { leftExt: number; rightExt: number; topExt: number; bottomExt: number };
-
-    const isOverlapping = (rect: { left: number; top: number; right: number; bottom: number }) =>
-      placedRects.some(
-        (placed) =>
-          rect.left < placed.right + gap &&
-          rect.right > placed.left - gap &&
-          rect.top < placed.bottom + gap &&
-          rect.bottom > placed.top - gap
-      );
-
-    const clampCenter = (centerX: number, centerY: number, ext: Extent) => {
-      const safeX = Math.min(
-        Math.max(centerX, ext.leftExt + padding),
-        areaRect.width - ext.rightExt - padding
-      );
-
-      const safeY = Math.min(
-        Math.max(centerY, ext.topExt + padding),
-        areaRect.height - ext.bottomExt - padding
-      );
-
-      return { x: safeX, y: safeY };
-    };
-
-    const rectFromCenter = (centerX: number, centerY: number, ext: Extent) => ({
-      left: centerX - ext.leftExt,
-      top: centerY - ext.topExt,
-      right: centerX + ext.rightExt,
-      bottom: centerY + ext.bottomExt,
+  // 기존 마커들은 "이미 확정된" 위치이므로 절대 움직이지 않는다 - 각자의 저장된 x/y와
+  // 각자의 실측 크기 그대로 충돌 판정용 사각형만 구한다.
+  const otherRects: Array<{ left: number; top: number; right: number; bottom: number }> = [];
+  markers.forEach((marker) => {
+    if (marker.id === newMarkerId) return;
+    const key = `${newTargetKey}-${marker.id}`;
+    const element = overlayMarkerRefs.current[key];
+    if (!element) return;
+    const buttonElement = overlayButtonRefs.current[key] || null;
+    const otherExt = measureMarkerExtents(element, buttonElement);
+    const cx = (marker.x / 100) * areaRect.width;
+    const cy = (marker.y / 100) * areaRect.height;
+    otherRects.push({
+      left: cx - otherExt.leftExt,
+      top: cy - otherExt.topExt,
+      right: cx + otherExt.rightExt,
+      bottom: cy + otherExt.bottomExt,
     });
+  });
 
-    markers.forEach((marker) => {
-      const markerKey = `${overlayTargetKey}-${marker.id}`;
-      const markerElement = overlayMarkerRefs.current[markerKey];
+  const isOverlapping = (rect: { left: number; top: number; right: number; bottom: number }) =>
+    otherRects.some(
+      (placed) =>
+        rect.left < placed.right + gap &&
+        rect.right > placed.left - gap &&
+        rect.top < placed.bottom + gap &&
+        rect.bottom > placed.top - gap
+    );
 
-      if (!markerElement) return;
+  const originalX = (newMarker.x / 100) * areaRect.width;
+  const originalY = (newMarker.y / 100) * areaRect.height;
+  const base = clampCenter(originalX, originalY);
 
-      const buttonElement = overlayButtonRefs.current[markerKey] || null;
-      const ext = measureMarkerExtents(markerElement, buttonElement);
+  let safePoint = base;
 
-      const originalX = (marker.x / 100) * areaRect.width;
-      const originalY = (marker.y / 100) * areaRect.height;
+  if (isOverlapping(rectFromCenter(base.x, base.y))) {
+    const stepX = ext.leftExt + ext.rightExt + gap;
+    const stepY = ext.topExt + ext.bottomExt + gap;
+    const MAX_RING = 24;
+    const ANGLES_PER_RING = 16;
+    const candidates: Array<{ x: number; y: number }> = [];
 
-      const candidates: Array<{ x: number; y: number }> = [];
-
-      const base = clampCenter(originalX, originalY, ext);
-      candidates.push(base);
-
-      // 겹침방지 구역이 (버튼까지 포함해) 커진 만큼, 촘촘한 클러스터에서도 빈 자리를
-      // 더 잘 찾도록 탐색 범위(반지름 24단계)와 방향(한 바퀴당 16방향)을 기존(8단계 8방향)
-      // 보다 넓혔다.
-      const stepX = ext.leftExt + ext.rightExt + gap;
-      const stepY = ext.topExt + ext.bottomExt + gap;
-      const MAX_RING = 24;
-      const ANGLES_PER_RING = 16;
-
-      for (let ring = 1; ring <= MAX_RING; ring += 1) {
-        for (let angleIndex = 0; angleIndex < ANGLES_PER_RING; angleIndex += 1) {
-          const theta = (2 * Math.PI * angleIndex) / ANGLES_PER_RING;
-          candidates.push({
-            x: originalX + stepX * ring * Math.cos(theta),
-            y: originalY + stepY * ring * Math.sin(theta),
-          });
-        }
+    for (let ring = 1; ring <= MAX_RING; ring += 1) {
+      for (let angleIndex = 0; angleIndex < ANGLES_PER_RING; angleIndex += 1) {
+        const theta = (2 * Math.PI * angleIndex) / ANGLES_PER_RING;
+        candidates.push({
+          x: originalX + stepX * ring * Math.cos(theta),
+          y: originalY + stepY * ring * Math.sin(theta),
+        });
       }
+    }
 
-      const safePoint =
-        candidates
-          .map((candidate) => clampCenter(candidate.x, candidate.y, ext))
-          .find((candidate) => !isOverlapping(rectFromCenter(candidate.x, candidate.y, ext))) || base;
+    const found = candidates
+      .map((candidate) => clampCenter(candidate.x, candidate.y))
+      .find((candidate) => !isOverlapping(rectFromCenter(candidate.x, candidate.y)));
 
-      const finalRect = rectFromCenter(safePoint.x, safePoint.y, ext);
+    if (found) safePoint = found;
+  }
 
-      placedRects.push(finalRect);
+  setPendingNewOverlayMarker(null);
 
-      nextPositions[markerKey] = {
-        x: (safePoint.x / areaRect.width) * 100,
-        y: (safePoint.y / areaRect.height) * 100,
-      };
-    });
+  const nextX = (safePoint.x / areaRect.width) * 100;
+  const nextY = (safePoint.y / areaRect.height) * 100;
 
-    setAdjustedOverlayPositions((prev) => {
-      if (JSON.stringify(prev) === JSON.stringify(nextPositions)) return prev;
-      return nextPositions;
-    });
+  // 이미 안 겹쳐서 원래 탭한 자리 그대로인 경우, 굳이 다시 저장하지 않는다.
+  if (Math.abs(nextX - newMarker.x) < 0.01 && Math.abs(nextY - newMarker.y) < 0.01) {
+    return;
+  }
+
+  const currentValue = getOverlayBundle(newTargetKey);
+  const nextMarkers = (currentValue.markers || []).map((marker) =>
+    marker.id === newMarkerId ? { ...marker, x: nextX, y: nextY } : marker
+  );
+  const nextData = {
+    ...dabsOverlays,
+    [selectedDate]: {
+      ...(dabsOverlays[selectedDate] || {}),
+      [newTargetKey]: { ...currentValue, markers: nextMarkers },
+    },
   };
-
-  recomputeOverlayPositions();
-
-  // 화면 크기/회전/이미지 로딩 변화에도 마커 위치를 다시 계산해서
-  // 모바일-데스크톱 전환, 창 크기 조절 시에도 겹치거나 밀려나지 않도록 함.
-  const resizeObserver =
-    typeof ResizeObserver !== "undefined" ? new ResizeObserver(() => recomputeOverlayPositions()) : null;
-  resizeObserver?.observe(imageArea);
-  window.addEventListener("resize", recomputeOverlayPositions);
-  window.addEventListener("orientationchange", recomputeOverlayPositions);
-
-  return () => {
-    resizeObserver?.disconnect();
-    window.removeEventListener("resize", recomputeOverlayPositions);
-    window.removeEventListener("orientationchange", recomputeOverlayPositions);
-  };
-}, [activeDabsKey, selectedDate, dabsOverlays, dabsImages, buildingDetailImages, selectedBuildingDetail, isCapturingImage, currentPage]);
+  setDabsOverlays(nextData);
+  saveDabsOverlaysToFirestore(selectedDate, nextData[selectedDate]);
+}, [pendingNewOverlayMarker, dabsOverlays, selectedDate]);
 
   const vibrateBriefly = () => {
   if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") navigator.vibrate(25);
@@ -6968,6 +6961,10 @@ const handleDeleteOverlayItem = async (itemId: string, targetKey = activeDabsKey
   };
 
   setDabsOverlays(nextData);
+  // 방금 새로 만든 말풍선 하나에 대해서만, 기존 말풍선과 완전히 겹치는 경우에
+  // 한해 1회성 위치 보정을 시도한다 (사용자가 이후 "위치 수정"으로 직접 탭한
+  // 자리는 이 효과를 절대 다시 거치지 않음).
+  setPendingNewOverlayMarker({ targetKey, markerId: marker.id });
 
   await saveDabsOverlaysToFirestore(selectedDate, nextData[selectedDate]);
 
@@ -7236,6 +7233,11 @@ const handleDeletePersonMarker = async (itemId: string) => {
     };
 
     setDabsOverlays(nextData);
+    // "입력"(새 생성)일 때만 1회성 겹침방지 보정 대상으로 등록한다 - "수정"(저장 후
+    // 위치 수정)으로 사용자가 직접 탭한 자리는 보정 없이 그대로 적용되어야 한다.
+    if (pendingEquipmentMarker.logAction !== "수정") {
+      setPendingNewOverlayMarker({ targetKey, markerId: marker.id });
+    }
 
     await saveDabsOverlaysToFirestore(selectedDate, nextData[selectedDate]);
 
@@ -7424,6 +7426,11 @@ if (
   };
 
   setDabsOverlays(nextData);
+  // "입력"(새 생성)일 때만 1회성 겹침방지 보정 대상으로 등록한다 - "수정"(저장 후
+  // 위치 수정)으로 사용자가 직접 탭한 자리는 보정 없이 그대로 적용되어야 한다.
+  if (pendingEquipmentMarker.logAction !== "수정") {
+    setPendingNewOverlayMarker({ targetKey, markerId: marker.id });
+  }
   await saveDabsOverlaysToFirestore(selectedDate, nextData[selectedDate]);
 
   await writeActivityLog({
@@ -7949,9 +7956,11 @@ return (
             ))}
             {markers.map((marker) => {
               const markerKey = `${targetKey}-${marker.id}`;
-              const adjustedPosition = isFullscreenViewer ? undefined : adjustedOverlayPositions[markerKey];
-              const posX = adjustedPosition?.x ?? marker.x;
-const posY = adjustedPosition?.y ?? marker.y;
+              // 사용자가 직접 탭해서 저장한 위치(marker.x/marker.y)를 항상 그대로 사용한다 -
+              // 더 이상 렌더링 시점에 별도로 "보정된" 위치로 덮어쓰지 않는다. (겹침방지는
+              // 마커가 "새로 생성"될 때 한 번만, pendingNewOverlayMarker 효과를 통해 적용됨.)
+              const posX = marker.x;
+              const posY = marker.y;
               const color = getCompanyColorByList(marker.company || "-", overlayCompanyList);
               const isHighRiskMarker = targetKey === "highRisk";
               const isBuildingDetailMarker = targetKey.startsWith("buildingDetail::");
