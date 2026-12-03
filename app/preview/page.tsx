@@ -1473,6 +1473,9 @@ const [adjustedOverlayPositions, setAdjustedOverlayPositions] = useState<
 >({});
 
 const overlayMarkerRefs = useRef<Record<string, HTMLDivElement | null>>({});
+// 말풍선 위에 뜨는 "수정/삭제" 버튼 오버레이의 DOM ref.
+// 겹침방지 계산에서 버튼까지 포함한 실제 보이는/클릭 가능한 영역을 기준으로 삼기 위해 별도로 추적한다.
+const overlayButtonRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
   const imageAreaRef = useRef<HTMLDivElement | null>(null);
 const dabsCaptureRef = useRef<HTMLDivElement | null>(null);
@@ -4313,6 +4316,58 @@ useLayoutEffect(() => {
     return;
   }
 
+  // --- 겹침방지 계산: "실제 보이는/클릭되는 사각형"과 "겹침방지 구역"을 항상 일치시키기 위한
+  // 두 가지 핵심 수정 (기존 방식의 근본 원인 2가지를 모두 해결):
+  //
+  // 1) 기존에는 getBoundingClientRect()로 "화면에 그려진(확대/축소 적용된) 크기"를 읽은 뒤
+  //    overlayZoomRef.current로 나눠서 "확대 1배 기준 크기"로 역산했다. 그런데 확대배율 state가
+  //    바뀌는 렌더와, 다른 의존값(마커 추가/삭제 등)이 바뀌어 이 계산이 다시 도는 렌더가 같은
+  //    타이밍에 겹치면, 실제 화면에는 이미 "새 확대배율"이 적용된 크기가 그려져 있는데
+  //    overlayZoomRef는 아직 "이전 확대배율"일 수 있어 계산이 어긋난다(확대배율은 useEffect로
+  //    한 박자 늦게 동기화되기 때문). offsetWidth/offsetHeight는 애초에 CSS transform(확대/축소)의
+  //    영향을 받지 않는 "레이아웃 상의 크기"라서, 이 나눗셈/동기화 자체가 필요 없어진다.
+  //
+  // 2) 기존에는 말풍선 본문(bubble)만 측정했지만, 실제 화면에는 그 위에 "수정/삭제" 버튼이
+  //    우측 상단으로 튀어나와 있고 이 버튼도 눈에 보이고 클릭도 되는 영역이다. 버튼까지 포함한
+  //    실제 영역을 겹침방지 기준으로 삼기 위해, 버튼 오버레이(overlayButtonRefs)의 위치/크기도
+  //    함께 측정해서 "말풍선 중심 기준 상하좌우 비대칭 여유공간(leftExt/rightExt/topExt/bottomExt)"
+  //    으로 계산한다. 버튼이 없는(권한 없는) 마커는 기존과 동일하게 좌우/상하 대칭이 된다.
+  const measureMarkerExtents = (
+    markerElement: HTMLDivElement,
+    buttonElement: HTMLDivElement | null
+  ) => {
+    const bubbleWidth = markerElement.offsetWidth;
+    const bubbleHeight = markerElement.offsetHeight;
+    const anchorX = bubbleWidth / 2;
+    const anchorY = bubbleHeight / 2;
+
+    let unionLeft = 0;
+    let unionTop = 0;
+    let unionRight = bubbleWidth;
+    let unionBottom = bubbleHeight;
+
+    // 버튼 오버레이는 말풍선(overlayMarkerRefs) 엘리먼트의 형제이며, 둘 다 같은
+    // position:absolute 마커 wrapper의 자식이므로 offsetParent가 서로 같아
+    // offsetLeft/offsetTop을 바로 비교(합집합 계산)할 수 있다.
+    if (buttonElement) {
+      const btnLeft = buttonElement.offsetLeft;
+      const btnTop = buttonElement.offsetTop;
+      const btnRight = btnLeft + buttonElement.offsetWidth;
+      const btnBottom = btnTop + buttonElement.offsetHeight;
+      unionLeft = Math.min(unionLeft, btnLeft);
+      unionTop = Math.min(unionTop, btnTop);
+      unionRight = Math.max(unionRight, btnRight);
+      unionBottom = Math.max(unionBottom, btnBottom);
+    }
+
+    return {
+      leftExt: anchorX - unionLeft,
+      rightExt: unionRight - anchorX,
+      topExt: anchorY - unionTop,
+      bottomExt: unionBottom - anchorY,
+    };
+  };
+
   const recomputeOverlayPositions = () => {
     const overlayBundle = getOverlayBundle(overlayTargetKey);
     const markers = overlayBundle.markers || [];
@@ -4328,6 +4383,8 @@ useLayoutEffect(() => {
     const placedRects: Array<{ left: number; top: number; right: number; bottom: number }> = [];
     const nextPositions: Record<string, { x: number; y: number }> = {};
 
+    type Extent = { leftExt: number; rightExt: number; topExt: number; bottomExt: number };
+
     const isOverlapping = (rect: { left: number; top: number; right: number; bottom: number }) =>
       placedRects.some(
         (placed) =>
@@ -4337,22 +4394,26 @@ useLayoutEffect(() => {
           rect.bottom > placed.top - gap
       );
 
-    const clampRect = (centerX: number, centerY: number, width: number, height: number) => {
-      const halfWidth = width / 2;
-      const halfHeight = height / 2;
-
+    const clampCenter = (centerX: number, centerY: number, ext: Extent) => {
       const safeX = Math.min(
-        Math.max(centerX, halfWidth + padding),
-        areaRect.width - halfWidth - padding
+        Math.max(centerX, ext.leftExt + padding),
+        areaRect.width - ext.rightExt - padding
       );
 
       const safeY = Math.min(
-        Math.max(centerY, halfHeight + padding),
-        areaRect.height - halfHeight - padding
+        Math.max(centerY, ext.topExt + padding),
+        areaRect.height - ext.bottomExt - padding
       );
 
       return { x: safeX, y: safeY };
     };
+
+    const rectFromCenter = (centerX: number, centerY: number, ext: Extent) => ({
+      left: centerX - ext.leftExt,
+      top: centerY - ext.topExt,
+      right: centerX + ext.rightExt,
+      bottom: centerY + ext.bottomExt,
+    });
 
     markers.forEach((marker) => {
       const markerKey = `${overlayTargetKey}-${marker.id}`;
@@ -4360,55 +4421,41 @@ useLayoutEffect(() => {
 
       if (!markerElement) return;
 
-      const markerRect = markerElement.getBoundingClientRect();
-      const currentOverlayZoom = overlayZoomRef.current;
-      const width = markerRect.width / currentOverlayZoom;
-      const height = markerRect.height / currentOverlayZoom;
+      const buttonElement = overlayButtonRefs.current[markerKey] || null;
+      const ext = measureMarkerExtents(markerElement, buttonElement);
 
       const originalX = (marker.x / 100) * areaRect.width;
       const originalY = (marker.y / 100) * areaRect.height;
 
       const candidates: Array<{ x: number; y: number }> = [];
 
-      const base = clampRect(originalX, originalY, width, height);
+      const base = clampCenter(originalX, originalY, ext);
       candidates.push(base);
 
-      const stepX = width + gap;
-      const stepY = height + gap;
+      // 겹침방지 구역이 (버튼까지 포함해) 커진 만큼, 촘촘한 클러스터에서도 빈 자리를
+      // 더 잘 찾도록 탐색 범위(반지름 24단계)와 방향(한 바퀴당 16방향)을 기존(8단계 8방향)
+      // 보다 넓혔다.
+      const stepX = ext.leftExt + ext.rightExt + gap;
+      const stepY = ext.topExt + ext.bottomExt + gap;
+      const MAX_RING = 24;
+      const ANGLES_PER_RING = 16;
 
-      for (let ring = 1; ring <= 8; ring += 1) {
-        candidates.push(
-          { x: originalX + stepX * ring, y: originalY },
-          { x: originalX - stepX * ring, y: originalY },
-          { x: originalX, y: originalY + stepY * ring },
-          { x: originalX, y: originalY - stepY * ring },
-          { x: originalX + stepX * ring, y: originalY + stepY * ring },
-          { x: originalX - stepX * ring, y: originalY + stepY * ring },
-          { x: originalX + stepX * ring, y: originalY - stepY * ring },
-          { x: originalX - stepX * ring, y: originalY - stepY * ring }
-        );
+      for (let ring = 1; ring <= MAX_RING; ring += 1) {
+        for (let angleIndex = 0; angleIndex < ANGLES_PER_RING; angleIndex += 1) {
+          const theta = (2 * Math.PI * angleIndex) / ANGLES_PER_RING;
+          candidates.push({
+            x: originalX + stepX * ring * Math.cos(theta),
+            y: originalY + stepY * ring * Math.sin(theta),
+          });
+        }
       }
 
       const safePoint =
         candidates
-          .map((candidate) => clampRect(candidate.x, candidate.y, width, height))
-          .find((candidate) => {
-            const rect = {
-              left: candidate.x - width / 2,
-              top: candidate.y - height / 2,
-              right: candidate.x + width / 2,
-              bottom: candidate.y + height / 2,
-            };
+          .map((candidate) => clampCenter(candidate.x, candidate.y, ext))
+          .find((candidate) => !isOverlapping(rectFromCenter(candidate.x, candidate.y, ext))) || base;
 
-            return !isOverlapping(rect);
-          }) || base;
-
-      const finalRect = {
-        left: safePoint.x - width / 2,
-        top: safePoint.y - height / 2,
-        right: safePoint.x + width / 2,
-        bottom: safePoint.y + height / 2,
-      };
+      const finalRect = rectFromCenter(safePoint.x, safePoint.y, ext);
 
       placedRects.push(finalRect);
 
@@ -7976,8 +8023,21 @@ const posY = adjustedPosition?.y ?? marker.y;
   </div>
 )}
                   </div>
-                  {!isCapturingImage && !isFullscreenViewer && (
-<div className="absolute -top-2 -right-0.5 z-20 flex gap-0.5 md:-top-4 md:-right-1 md:gap-1 lg:-top-3 lg:right-0.5">
+                  {!isFullscreenViewer && (canAdminEditDabsItem || canDeleteOwnItem(marker)) && (
+<div
+  ref={(element) => {
+    if (!skipPositionTracking) {
+      overlayButtonRefs.current[markerKey] = element;
+    }
+  }}
+  className={cn(
+    "absolute -top-2 -right-0.5 z-20 flex gap-0.5 md:-top-4 md:-right-1 md:gap-1 lg:-top-3 lg:right-0.5",
+    // 겹침방지 계산에서는 버튼 크기/위치를 항상 측정해야 하므로 DOM에서 아예 빼지 않고,
+    // 캡처(이미지 다운로드) 중에만 시각적으로/클릭상 숨긴다 — 이렇게 해야 편집 화면에서
+    // 계산한 위치가 캡처 전후로 흔들리지 않는다.
+    isCapturingImage && "opacity-0 pointer-events-none"
+  )}
+>
   {canAdminEditDabsItem && (
     <button
       type="button"
