@@ -231,6 +231,149 @@ function Badge({ className = "", children }: { className?: string; children?: Re
   return <span className={cn("inline-flex items-center rounded-full bg-slate-100 px-2 py-0 text-[10px] font-medium text-slate-700", className)}>{children}</span>;
 }
 
+// 생년월일 전용 입력: 네이티브 date input 대신, 숫자를 바로 타이핑할 수 있는 텍스트 입력 +
+// 연도/월을 드롭다운으로 바로 점프할 수 있는 달력 팝업을 함께 제공한다.
+// 생년월일 특성상 수십 년 전 날짜를 입력해야 하는 경우가 많아, "이전 달" 버튼을 수백 번
+// 눌러야 하는 네이티브 달력 UX의 한계를 피하기 위함.
+function BirthDateInput({
+  value,
+  onChange,
+  placeholder = "YYYY-MM-DD",
+}: {
+  value: string;
+  onChange: (next: string) => void;
+  placeholder?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const [viewYear, setViewYear] = useState(() => {
+    const y = Number((value || "").split("-")[0]);
+    return Number.isFinite(y) && y > 1900 ? y : new Date().getFullYear() - 30;
+  });
+  const [viewMonth, setViewMonth] = useState(() => {
+    const m = Number((value || "").split("-")[1]);
+    return Number.isFinite(m) && m >= 1 && m <= 12 ? m - 1 : 0;
+  });
+
+  const openCalendar = () => {
+    const parts = (value || "").split("-").map(Number);
+    if (parts.length === 3 && parts.every((p) => Number.isFinite(p))) {
+      setViewYear(parts[0]);
+      setViewMonth(parts[1] - 1);
+    }
+    setOpen(true);
+  };
+
+  const handleTextChange = (raw: string) => {
+    const digits = raw.replace(/[^0-9]/g, "").slice(0, 8);
+    let formatted = digits;
+    if (digits.length > 4) formatted = `${digits.slice(0, 4)}-${digits.slice(4)}`;
+    if (digits.length > 6) formatted = `${digits.slice(0, 4)}-${digits.slice(4, 6)}-${digits.slice(6)}`;
+    onChange(formatted);
+  };
+
+  const currentYear = new Date().getFullYear();
+  const yearOptions = Array.from({ length: 100 }, (_, i) => currentYear - i);
+  const daysInMonth = new Date(viewYear, viewMonth + 1, 0).getDate();
+  const firstWeekday = new Date(viewYear, viewMonth, 1).getDay();
+  const dayCells: Array<number | null> = [
+    ...Array(firstWeekday).fill(null),
+    ...Array.from({ length: daysInMonth }, (_, i) => i + 1),
+  ];
+
+  const selectDay = (day: number) => {
+    onChange(`${viewYear}-${String(viewMonth + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`);
+    setOpen(false);
+  };
+
+  return (
+    <>
+      <div className="flex gap-1">
+        <Input
+          value={value}
+          onChange={(e) => handleTextChange(e.target.value)}
+          placeholder={placeholder}
+          inputMode="numeric"
+          maxLength={10}
+        />
+        <Button type="button" variant="outline" size="icon" onClick={openCalendar} className="shrink-0">
+          <CalendarDays className="h-4 w-4" />
+        </Button>
+      </div>
+
+      {open && (
+        <div
+          className="fixed inset-0 z-[150] flex items-center justify-center bg-black/40 p-4"
+          onClick={() => setOpen(false)}
+        >
+          <div
+            className="w-full max-w-xs rounded-3xl bg-white p-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-3 flex items-center gap-2">
+              <select
+                value={viewYear}
+                onChange={(e) => setViewYear(Number(e.target.value))}
+                className="h-9 flex-1 rounded-xl border border-slate-300 bg-white px-2 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+              >
+                {yearOptions.map((y) => (
+                  <option key={y} value={y}>
+                    {y}년
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={viewMonth}
+                onChange={(e) => setViewMonth(Number(e.target.value))}
+                className="h-9 w-24 rounded-xl border border-slate-300 bg-white px-2 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+              >
+                {Array.from({ length: 12 }, (_, i) => i).map((m) => (
+                  <option key={m} value={m}>
+                    {m + 1}월
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="mb-1 grid grid-cols-7 gap-1 text-center text-[10px] font-medium text-slate-500">
+              {["일", "월", "화", "수", "목", "금", "토"].map((d) => (
+                <div key={d}>{d}</div>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-7 gap-1">
+              {dayCells.map((day, idx) => {
+                if (day === null) return <div key={`empty-${idx}`} />;
+                const key = `${viewYear}-${String(viewMonth + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+                const isSelected = key === value;
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => selectDay(day)}
+                    className={cn(
+                      "h-8 rounded-lg text-xs",
+                      isSelected ? "bg-blue-600 text-white" : "text-slate-700 hover:bg-slate-100"
+                    )}
+                  >
+                    {day}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="mt-3 flex justify-end">
+              <Button type="button" variant="outline" onClick={() => setOpen(false)}>
+                닫기
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
 function formatDateKey(date: Date) {
   const y = date.getFullYear();
   const m = String(date.getMonth() + 1).padStart(2, "0");
@@ -1196,7 +1339,7 @@ const [riskMeetingMessage, setRiskMeetingMessage] = useState("");
 const [newHires, setNewHires] = useState<NewHireItem[]>([]);
 const [newHireInput, setNewHireInput] = useState(() => ({
   company: "",
-  eduDate: getTodayKey(),
+  eduDate: getDefaultSelectedDateKey(),
   name: "",
   birthDate: "",
   jobType: "",
@@ -1208,7 +1351,7 @@ const [newHireMessage, setNewHireMessage] = useState("");
 const [newHireSubmitting, setNewHireSubmitting] = useState(false);
 const [newHireBulkDownloading, setNewHireBulkDownloading] = useState(false);
 const [newHireCompanyFilter, setNewHireCompanyFilter] = useState("");
-const [newHireSelectedDate, setNewHireSelectedDate] = useState(() => getTodayKey());
+const [newHireSelectedDate, setNewHireSelectedDate] = useState(() => getDefaultSelectedDateKey());
 const [editNewHirePopup, setEditNewHirePopup] = useState({
   open: false,
   itemId: "",
@@ -12726,10 +12869,9 @@ const myComplete = myImageTarget &&
 
             <div className="mt-4 space-y-2">
               <label className="text-xs font-medium text-slate-600">생년월일</label>
-              <Input
-                type="date"
+              <BirthDateInput
                 value={editNewHirePopup.birthDate}
-                onChange={(e) => setEditNewHirePopup((prev) => ({ ...prev, birthDate: e.target.value }))}
+                onChange={(next) => setEditNewHirePopup((prev) => ({ ...prev, birthDate: next }))}
               />
             </div>
 
@@ -12858,10 +13000,9 @@ const myComplete = myImageTarget &&
 
                 <div className="space-y-1">
                   <label className="text-xs font-medium text-slate-600">생년월일</label>
-                  <Input
-                    type="date"
+                  <BirthDateInput
                     value={newHireInput.birthDate}
-                    onChange={(e) => setNewHireInput((prev) => ({ ...prev, birthDate: e.target.value }))}
+                    onChange={(next) => setNewHireInput((prev) => ({ ...prev, birthDate: next }))}
                   />
                 </div>
 
@@ -12922,13 +13063,13 @@ const myComplete = myImageTarget &&
               <span>
                 선택 일자(신규교육일자): <span className="font-semibold text-slate-700">{formatMonthDay(newHireSelectedDate)}</span>
               </span>
-              {newHireSelectedDate !== getTodayKey() && (
+              {newHireSelectedDate !== getDefaultSelectedDateKey() && (
                 <button
                   type="button"
-                  onClick={() => setNewHireSelectedDate(getTodayKey())}
+                  onClick={() => setNewHireSelectedDate(getDefaultSelectedDateKey())}
                   className="rounded-full border border-slate-300 px-2 py-0.5 text-slate-500 hover:bg-slate-100"
                 >
-                  오늘로 이동
+                  기본 날짜로 이동
                 </button>
               )}
             </div>
