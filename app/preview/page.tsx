@@ -429,6 +429,7 @@ type RiskMeetingItem = {
 type NewHireItem = {
   id: string;
   company?: string;
+  eduDate?: string;
   name?: string;
   birthDate?: string;
   jobType?: string;
@@ -1193,13 +1194,14 @@ const [loginLoading, setLoginLoading] = useState(false);
 const [entryMessage, setEntryMessage] = useState("");
 const [riskMeetingMessage, setRiskMeetingMessage] = useState("");
 const [newHires, setNewHires] = useState<NewHireItem[]>([]);
-const [newHireInput, setNewHireInput] = useState({
+const [newHireInput, setNewHireInput] = useState(() => ({
   company: "",
+  eduDate: getTodayKey(),
   name: "",
   birthDate: "",
   jobType: "",
   chemicals: "",
-});
+}));
 const [newHireFile, setNewHireFile] = useState<File | null>(null);
 const [newHireFileInputKey, setNewHireFileInputKey] = useState(0);
 const [newHireMessage, setNewHireMessage] = useState("");
@@ -1210,6 +1212,7 @@ const [editNewHirePopup, setEditNewHirePopup] = useState({
   open: false,
   itemId: "",
   company: "",
+  eduDate: "",
   name: "",
   birthDate: "",
   jobType: "",
@@ -5312,6 +5315,11 @@ const handleAddNewHire = async () => {
     return;
   }
 
+  if (!newHireInput.eduDate) {
+    setNewHireMessage("신규교육일자를 입력하세요.");
+    return;
+  }
+
   if (!newHireInput.name.trim()) {
     setNewHireMessage("이름을 입력하세요.");
     return;
@@ -5350,6 +5358,7 @@ const handleAddNewHire = async () => {
 
     await addDoc(collection(db, "newHires"), {
       company: companyName,
+      eduDate: newHireInput.eduDate,
       name: newHireInput.name.trim(),
       birthDate: newHireInput.birthDate,
       jobType: newHireInput.jobType.trim(),
@@ -5367,11 +5376,12 @@ const handleAddNewHire = async () => {
       action: "입력",
       page: "신규채용자 등록",
       target: companyName,
-      detail: `${newHireInput.name.trim()} / ${newHireInput.birthDate}`,
+      detail: `${newHireInput.name.trim()} / ${newHireInput.eduDate} / ${newHireInput.birthDate}`,
     });
 
     setNewHireInput({
       company: canManualNewHireCompany ? "" : companyName,
+      eduDate: newHireInput.eduDate,
       name: "",
       birthDate: "",
       jobType: "",
@@ -5408,7 +5418,13 @@ const handleUpdateNewHire = async () => {
     ? editNewHirePopup.company.trim()
     : newHireMyCompanyName;
 
-  if (!companyName || !editNewHirePopup.name.trim() || !editNewHirePopup.birthDate || !editNewHirePopup.jobType.trim()) {
+  if (
+    !companyName ||
+    !editNewHirePopup.eduDate ||
+    !editNewHirePopup.name.trim() ||
+    !editNewHirePopup.birthDate ||
+    !editNewHirePopup.jobType.trim()
+  ) {
     setNewHireMessage("필수 항목을 모두 입력하세요.");
     return;
   }
@@ -5421,6 +5437,7 @@ const handleUpdateNewHire = async () => {
   try {
     await updateDoc(doc(db, "newHires", editNewHirePopup.itemId), {
       company: companyName,
+      eduDate: editNewHirePopup.eduDate,
       name: editNewHirePopup.name.trim(),
       birthDate: editNewHirePopup.birthDate,
       jobType: editNewHirePopup.jobType.trim(),
@@ -5431,13 +5448,14 @@ const handleUpdateNewHire = async () => {
       action: "수정",
       page: "신규채용자 등록",
       target: companyName,
-      detail: `${editNewHirePopup.name.trim()} / ${editNewHirePopup.birthDate}`,
+      detail: `${editNewHirePopup.name.trim()} / ${editNewHirePopup.eduDate} / ${editNewHirePopup.birthDate}`,
     });
 
     setEditNewHirePopup({
       open: false,
       itemId: "",
       company: "",
+      eduDate: "",
       name: "",
       birthDate: "",
       jobType: "",
@@ -12681,6 +12699,15 @@ const myComplete = myImageTarget &&
             )}
 
             <div className="mt-4 space-y-2">
+              <label className="text-xs font-medium text-slate-600">신규교육일자</label>
+              <Input
+                type="date"
+                value={editNewHirePopup.eduDate}
+                onChange={(e) => setEditNewHirePopup((prev) => ({ ...prev, eduDate: e.target.value }))}
+              />
+            </div>
+
+            <div className="mt-4 space-y-2">
               <label className="text-xs font-medium text-slate-600">이름</label>
               <Input
                 value={editNewHirePopup.name}
@@ -12729,6 +12756,7 @@ const myComplete = myImageTarget &&
                     open: false,
                     itemId: "",
                     company: "",
+                    eduDate: "",
                     name: "",
                     birthDate: "",
                     jobType: "",
@@ -12786,44 +12814,69 @@ const myComplete = myImageTarget &&
             </div>
           ) : (
             <>
-              <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-                {canManualNewHireCompany ? (
-                  <Input
-                    value={newHireInput.company}
-                    onChange={(e) => setNewHireInput((prev) => ({ ...prev, company: e.target.value }))}
-                    placeholder="업체명 입력"
-                  />
-                ) : (
-                  <div className="flex h-10 items-center rounded-2xl border border-slate-200 bg-slate-50 px-3 text-sm text-slate-500">
-                    {newHireMyCompanyName || "업체 정보 없음"}
-                  </div>
-                )}
-
-                <Input
-                  value={newHireInput.name}
-                  onChange={(e) => setNewHireInput((prev) => ({ ...prev, name: e.target.value }))}
-                  placeholder="이름 입력"
-                />
-
-                <Input
-                  type="date"
-                  value={newHireInput.birthDate}
-                  onChange={(e) => setNewHireInput((prev) => ({ ...prev, birthDate: e.target.value }))}
-                />
-
-                <Input
-                  value={newHireInput.jobType}
-                  onChange={(e) => setNewHireInput((prev) => ({ ...prev, jobType: e.target.value }))}
-                  placeholder="직종(작업내용) 입력"
-                />
-
-                <Input
-                  value={newHireInput.chemicals}
-                  onChange={(e) => setNewHireInput((prev) => ({ ...prev, chemicals: e.target.value }))}
-                  placeholder="취급화학물질 (해당 없으면 비워두세요)"
-                />
+              <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
+                <div className="space-y-1">
+                  <label className="text-xs font-medium text-slate-600">업체명</label>
+                  {canManualNewHireCompany ? (
+                    <Input
+                      value={newHireInput.company}
+                      onChange={(e) => setNewHireInput((prev) => ({ ...prev, company: e.target.value }))}
+                      placeholder="업체명 입력"
+                    />
+                  ) : (
+                    <div className="flex h-10 items-center rounded-2xl border border-slate-200 bg-slate-50 px-3 text-sm text-slate-500">
+                      {newHireMyCompanyName || "업체 정보 없음"}
+                    </div>
+                  )}
+                </div>
 
                 <div className="space-y-1">
+                  <label className="text-xs font-medium text-slate-600">신규교육일자</label>
+                  <Input
+                    type="date"
+                    value={newHireInput.eduDate}
+                    onChange={(e) => setNewHireInput((prev) => ({ ...prev, eduDate: e.target.value }))}
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-medium text-slate-600">이름</label>
+                  <Input
+                    value={newHireInput.name}
+                    onChange={(e) => setNewHireInput((prev) => ({ ...prev, name: e.target.value }))}
+                    placeholder="이름 입력"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-medium text-slate-600">생년월일</label>
+                  <Input
+                    type="date"
+                    value={newHireInput.birthDate}
+                    onChange={(e) => setNewHireInput((prev) => ({ ...prev, birthDate: e.target.value }))}
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-medium text-slate-600">직종(작업내용)</label>
+                  <Input
+                    value={newHireInput.jobType}
+                    onChange={(e) => setNewHireInput((prev) => ({ ...prev, jobType: e.target.value }))}
+                    placeholder="직종(작업내용) 입력"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-medium text-slate-600">취급화학물질</label>
+                  <Input
+                    value={newHireInput.chemicals}
+                    onChange={(e) => setNewHireInput((prev) => ({ ...prev, chemicals: e.target.value }))}
+                    placeholder="해당 없으면 비워두세요"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-medium text-slate-600">배치전파일 (사진/PDF)</label>
                   <Input
                     key={newHireFileInputKey}
                     type="file"
@@ -12908,6 +12961,7 @@ const myComplete = myImageTarget &&
                                 open: true,
                                 itemId: item.id,
                                 company: item.company || "",
+                                eduDate: item.eduDate || "",
                                 name: item.name || "",
                                 birthDate: item.birthDate || "",
                                 jobType: item.jobType || "",
@@ -12933,6 +12987,7 @@ const myComplete = myImageTarget &&
                     </div>
 
                     <div className="space-y-1 text-sm text-slate-600">
+                      <div>신규교육일자: {item.eduDate || "-"}</div>
                       <div>생년월일: {item.birthDate || "-"}</div>
                       <div>직종(작업내용): {item.jobType || "-"}</div>
                       <div>취급화학물질: {item.chemicals || "-"}</div>
@@ -12987,19 +13042,21 @@ const myComplete = myImageTarget &&
               <colgroup>
                 <col style={{ width: "10%" }} />
                 <col style={{ width: "8%" }} />
+                <col style={{ width: "8%" }} />
                 <col style={{ width: "10%" }} />
-                <col style={{ width: "12%" }} />
-                <col style={{ width: "12%" }} />
-                <col style={{ width: "10%" }} />
-                <col style={{ width: "8%" }} />
-                <col style={{ width: "8%" }} />
-                <col style={{ width: "8%" }} />
+                <col style={{ width: "11%" }} />
+                <col style={{ width: "11%" }} />
+                <col style={{ width: "9%" }} />
+                <col style={{ width: "7%" }} />
+                <col style={{ width: "7%" }} />
+                <col style={{ width: "7%" }} />
                 <col style={{ width: "10%" }} />
               </colgroup>
 
               <thead>
                 <tr className="bg-slate-100 text-slate-800">
                   <th className="border border-slate-300 px-3 py-2 text-left">업체명</th>
+                  <th className="border border-slate-300 px-3 py-2 text-left">신규교육일자</th>
                   <th className="border border-slate-300 px-3 py-2 text-left">이름</th>
                   <th className="border border-slate-300 px-3 py-2 text-left">생년월일</th>
                   <th className="border border-slate-300 px-3 py-2 text-left">직종(작업내용)</th>
@@ -13015,7 +13072,7 @@ const myComplete = myImageTarget &&
               <tbody>
                 {visibleNewHires.length === 0 ? (
                   <tr>
-                    <td className="border border-slate-300 px-3 py-2 text-center text-slate-300" colSpan={10}>
+                    <td className="border border-slate-300 px-3 py-2 text-center text-slate-300" colSpan={11}>
                       등록된 신규채용자가 없습니다.
                     </td>
                   </tr>
@@ -13038,6 +13095,7 @@ const myComplete = myImageTarget &&
                             </td>
                           )}
 
+                          <td className="border border-slate-300 px-3 py-2 align-top">{item.eduDate}</td>
                           <td className="border border-slate-300 px-3 py-2 align-top">{item.name}</td>
                           <td className="border border-slate-300 px-3 py-2 align-top">{item.birthDate}</td>
                           <td className="border border-slate-300 px-3 py-2 align-top">{item.jobType}</td>
@@ -13092,6 +13150,7 @@ const myComplete = myImageTarget &&
                                       open: true,
                                       itemId: item.id,
                                       company: item.company || "",
+                                      eduDate: item.eduDate || "",
                                       name: item.name || "",
                                       birthDate: item.birthDate || "",
                                       jobType: item.jobType || "",
