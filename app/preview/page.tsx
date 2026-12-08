@@ -1208,6 +1208,7 @@ const [newHireMessage, setNewHireMessage] = useState("");
 const [newHireSubmitting, setNewHireSubmitting] = useState(false);
 const [newHireBulkDownloading, setNewHireBulkDownloading] = useState(false);
 const [newHireCompanyFilter, setNewHireCompanyFilter] = useState("");
+const [newHireSelectedDate, setNewHireSelectedDate] = useState(() => getTodayKey());
 const [editNewHirePopup, setEditNewHirePopup] = useState({
   open: false,
   itemId: "",
@@ -4183,23 +4184,29 @@ const visibleNewHires = useMemo(() => {
   );
 }, [newHires, isNewHireAdmin, newHireMyCompanyName, newHireCompanyFilter]);
 
+// 하단 달력에서 선택한 신규교육일자에 해당하는 항목만 출력표/일괄 다운로드에 보여준다.
+const newHiresForSelectedDate = useMemo(
+  () => visibleNewHires.filter((item) => String(item.eduDate || "") === newHireSelectedDate),
+  [visibleNewHires, newHireSelectedDate]
+);
+
 const newHireCompanyColorList = useMemo(
   () =>
     Array.from(
-      new Set(visibleNewHires.map((item) => String(item.company || "-").trim() || "-"))
+      new Set(newHiresForSelectedDate.map((item) => String(item.company || "-").trim() || "-"))
     ).sort((a, b) => a.localeCompare(b, "ko")),
-  [visibleNewHires]
+  [newHiresForSelectedDate]
 );
 
 const newHireGrouped = useMemo(
   () =>
-    visibleNewHires.reduce<Record<string, NewHireItem[]>>((acc, item) => {
+    newHiresForSelectedDate.reduce<Record<string, NewHireItem[]>>((acc, item) => {
       const key = String(item.company || "-").trim() || "-";
       if (!acc[key]) acc[key] = [];
       acc[key].push(item);
       return acc;
     }, {}),
-  [visibleNewHires]
+  [newHiresForSelectedDate]
 );
 
 useEffect(() => {
@@ -5389,6 +5396,7 @@ const handleAddNewHire = async () => {
     });
     setNewHireFile(null);
     setNewHireFileInputKey((key) => key + 1);
+    setNewHireSelectedDate(newHireInput.eduDate);
     setNewHireMessage("등록되었습니다.");
   } catch (error) {
     console.log("NEW HIRE ADD ERROR:", error);
@@ -5509,15 +5517,15 @@ const handleDeleteNewHire = async (itemId: string) => {
   }
 };
 
-// 일괄 다운로드 대상은 항상 "현재 화면에 보이는(권한에 따라 이미 필터링된)" 목록 그대로이므로,
-// 일반 사용자는 본인 업체 파일만, 관리자 이상은 전체 파일을 다운로드한다.
+// 일괄 다운로드 대상은 항상 "현재 화면에 보이는(권한 + 선택한 신규교육일자로 이미 필터링된)" 목록 그대로이므로,
+// 일반 사용자는 본인 업체 파일만, 관리자 이상은 전체 파일을, 둘 다 하단 달력에서 선택한 날짜 기준으로 다운로드한다.
 const handleBulkDownloadNewHireFiles = async () => {
   if (!currentUser) {
     setNewHireMessage("로그인 후 다운로드할 수 있습니다.");
     return;
   }
 
-  const targets = visibleNewHires.filter((item) => item.fileUrl);
+  const targets = newHiresForSelectedDate.filter((item) => item.fileUrl);
 
   if (targets.length === 0) {
     setNewHireMessage("다운로드할 배치전 파일이 없습니다.");
@@ -5553,7 +5561,7 @@ const handleBulkDownloadNewHireFiles = async () => {
       action: "다운로드",
       page: "신규채용자 등록",
       target: isNewHireAdmin ? "전체" : newHireMyCompanyName,
-      detail: `배치전 파일 일괄 다운로드 / ${targets.length}건`,
+      detail: `배치전 파일 일괄 다운로드 / ${newHireSelectedDate} / ${targets.length}건`,
     });
   } catch (error) {
     console.log("NEW HIRE BULK DOWNLOAD ERROR:", error);
@@ -12908,7 +12916,23 @@ const myComplete = myImageTarget &&
 
       <Card className="rounded-[24px] border-0 shadow-sm">
         <CardHeader className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-          <CardTitle>등록 목록 {isNewHireAdmin ? "(전체 업체)" : "(본인 업체)"}</CardTitle>
+          <div>
+            <CardTitle>등록 목록 {isNewHireAdmin ? "(전체 업체)" : "(본인 업체)"}</CardTitle>
+            <div className="mt-1 flex items-center gap-2 text-xs text-slate-500">
+              <span>
+                선택 일자(신규교육일자): <span className="font-semibold text-slate-700">{formatMonthDay(newHireSelectedDate)}</span>
+              </span>
+              {newHireSelectedDate !== getTodayKey() && (
+                <button
+                  type="button"
+                  onClick={() => setNewHireSelectedDate(getTodayKey())}
+                  className="rounded-full border border-slate-300 px-2 py-0.5 text-slate-500 hover:bg-slate-100"
+                >
+                  오늘로 이동
+                </button>
+              )}
+            </div>
+          </div>
 
           <div className="relative w-full md:w-64">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -12923,12 +12947,12 @@ const myComplete = myImageTarget &&
 
         <CardContent className="space-y-3">
           <div className="space-y-3 lg:hidden">
-            {visibleNewHires.length === 0 ? (
+            {newHiresForSelectedDate.length === 0 ? (
               <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50 p-6 text-center text-sm text-slate-400">
-                등록된 신규채용자가 없습니다.
+                선택한 날짜에 등록된 신규채용자가 없습니다.
               </div>
             ) : (
-              visibleNewHires.map((item) => {
+              newHiresForSelectedDate.map((item) => {
                 const color = getCompanyColorByList(item.company || "-", newHireCompanyColorList);
                 const age = calculateKoreanAge(item.birthDate);
                 const isElderly = age !== null && age >= 60;
@@ -13070,10 +13094,10 @@ const myComplete = myImageTarget &&
               </thead>
 
               <tbody>
-                {visibleNewHires.length === 0 ? (
+                {newHiresForSelectedDate.length === 0 ? (
                   <tr>
                     <td className="border border-slate-300 px-3 py-2 text-center text-slate-300" colSpan={11}>
-                      등록된 신규채용자가 없습니다.
+                      선택한 날짜에 등록된 신규채용자가 없습니다.
                     </td>
                   </tr>
                 ) : (
@@ -13184,6 +13208,17 @@ const myComplete = myImageTarget &&
           </div>
         </CardContent>
       </Card>
+
+      {renderBottomCalendar({
+        activeDate: newHireSelectedDate,
+        onSelectDate: setNewHireSelectedDate,
+        items: visibleNewHires.map((item) => ({
+          id: item.id,
+          date: item.eduDate || "",
+          startTime: item.name || "-",
+          companyName: item.company || "-",
+        })),
+      })}
     </div>
   );
 
