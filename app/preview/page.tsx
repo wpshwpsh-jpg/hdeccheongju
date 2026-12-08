@@ -5398,9 +5398,9 @@ const handleAddNewHire = async () => {
     setNewHireFileInputKey((key) => key + 1);
     setNewHireSelectedDate(newHireInput.eduDate);
     setNewHireMessage("등록되었습니다.");
-  } catch (error) {
+  } catch (error: any) {
     console.log("NEW HIRE ADD ERROR:", error);
-    setNewHireMessage("등록 중 오류가 발생했습니다.");
+    setNewHireMessage(`등록 중 오류가 발생했습니다. (${error?.code || error?.message || "원인 불명"})`);
   }
 
   setNewHireSubmitting(false);
