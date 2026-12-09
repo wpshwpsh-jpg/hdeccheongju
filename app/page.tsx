@@ -7,6 +7,7 @@ import { motion } from "framer-motion";
 import { toJpeg } from "html-to-image";
 import {
   CalendarDays,
+  Check,
   ChevronLeft,
   ChevronRight,
   HelpCircle,
@@ -85,6 +86,26 @@ function getDefaultEndTime(startTime: string) {
 }
 const MAX_HEATWAVE_IMAGE_FILE_SIZE = 5 * 1024 * 1024;
 const MAX_HEATWAVE_EXCEL_FILE_SIZE = 10 * 1024 * 1024;
+const MAX_NEW_HIRE_FILE_SIZE = 10 * 1024 * 1024;
+// 만 나이(국제 나이) 기준: 생년월일로부터 오늘까지 꽉 채운 연수.
+// "YYYY-MM-DD" 문자열을 UTC 파싱(new Date(string))이 아니라 로컬 날짜 생성자로 직접
+// 분해해서 넣는다 - 이 파일의 다른 날짜 처리(selectedDateObject 등)와 동일한 방식으로,
+// 타임존에 따라 하루가 밀리는 문제를 원천적으로 피한다.
+function calculateKoreanAge(birthDateStr?: string): number | null {
+  if (!birthDateStr) return null;
+  const parts = birthDateStr.split("-").map(Number);
+  if (parts.length !== 3 || parts.some((part) => Number.isNaN(part))) return null;
+  const [year, month, day] = parts;
+  const birth = new Date(year, month - 1, day);
+  if (Number.isNaN(birth.getTime())) return null;
+  const today = new Date();
+  let age = today.getFullYear() - birth.getFullYear();
+  const monthDiff = today.getMonth() - birth.getMonth();
+  if (monthDiff < 0 || (monthDiff === 0 && today.getDate() < birth.getDate())) {
+    age -= 1;
+  }
+  return age;
+}
 
 const DABS_MANUAL_GIF: Record<string, string> = {
   highRisk: "/manuals/manual-highrisk.gif",
@@ -208,6 +229,149 @@ function TextArea({
 
 function Badge({ className = "", children }: { className?: string; children?: ReactNode }) {
   return <span className={cn("inline-flex items-center rounded-full bg-slate-100 px-2 py-0 text-[10px] font-medium text-slate-700", className)}>{children}</span>;
+}
+
+// 생년월일 전용 입력: 네이티브 date input 대신, 숫자를 바로 타이핑할 수 있는 텍스트 입력 +
+// 연도/월을 드롭다운으로 바로 점프할 수 있는 달력 팝업을 함께 제공한다.
+// 생년월일 특성상 수십 년 전 날짜를 입력해야 하는 경우가 많아, "이전 달" 버튼을 수백 번
+// 눌러야 하는 네이티브 달력 UX의 한계를 피하기 위함.
+function BirthDateInput({
+  value,
+  onChange,
+  placeholder = "YYYY-MM-DD",
+}: {
+  value: string;
+  onChange: (next: string) => void;
+  placeholder?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const [viewYear, setViewYear] = useState(() => {
+    const y = Number((value || "").split("-")[0]);
+    return Number.isFinite(y) && y > 1900 ? y : new Date().getFullYear() - 30;
+  });
+  const [viewMonth, setViewMonth] = useState(() => {
+    const m = Number((value || "").split("-")[1]);
+    return Number.isFinite(m) && m >= 1 && m <= 12 ? m - 1 : 0;
+  });
+
+  const openCalendar = () => {
+    const parts = (value || "").split("-").map(Number);
+    if (parts.length === 3 && parts.every((p) => Number.isFinite(p))) {
+      setViewYear(parts[0]);
+      setViewMonth(parts[1] - 1);
+    }
+    setOpen(true);
+  };
+
+  const handleTextChange = (raw: string) => {
+    const digits = raw.replace(/[^0-9]/g, "").slice(0, 8);
+    let formatted = digits;
+    if (digits.length > 4) formatted = `${digits.slice(0, 4)}-${digits.slice(4)}`;
+    if (digits.length > 6) formatted = `${digits.slice(0, 4)}-${digits.slice(4, 6)}-${digits.slice(6)}`;
+    onChange(formatted);
+  };
+
+  const currentYear = new Date().getFullYear();
+  const yearOptions = Array.from({ length: 100 }, (_, i) => currentYear - i);
+  const daysInMonth = new Date(viewYear, viewMonth + 1, 0).getDate();
+  const firstWeekday = new Date(viewYear, viewMonth, 1).getDay();
+  const dayCells: Array<number | null> = [
+    ...Array(firstWeekday).fill(null),
+    ...Array.from({ length: daysInMonth }, (_, i) => i + 1),
+  ];
+
+  const selectDay = (day: number) => {
+    onChange(`${viewYear}-${String(viewMonth + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`);
+    setOpen(false);
+  };
+
+  return (
+    <>
+      <div className="flex gap-1">
+        <Input
+          value={value}
+          onChange={(e) => handleTextChange(e.target.value)}
+          placeholder={placeholder}
+          inputMode="numeric"
+          maxLength={10}
+        />
+        <Button type="button" variant="outline" size="icon" onClick={openCalendar} className="shrink-0">
+          <CalendarDays className="h-4 w-4" />
+        </Button>
+      </div>
+
+      {open && (
+        <div
+          className="fixed inset-0 z-[150] flex items-center justify-center bg-black/40 p-4"
+          onClick={() => setOpen(false)}
+        >
+          <div
+            className="w-full max-w-xs rounded-3xl bg-white p-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-3 flex items-center gap-2">
+              <select
+                value={viewYear}
+                onChange={(e) => setViewYear(Number(e.target.value))}
+                className="h-9 flex-1 rounded-xl border border-slate-300 bg-white px-2 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+              >
+                {yearOptions.map((y) => (
+                  <option key={y} value={y}>
+                    {y}년
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={viewMonth}
+                onChange={(e) => setViewMonth(Number(e.target.value))}
+                className="h-9 w-24 rounded-xl border border-slate-300 bg-white px-2 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+              >
+                {Array.from({ length: 12 }, (_, i) => i).map((m) => (
+                  <option key={m} value={m}>
+                    {m + 1}월
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="mb-1 grid grid-cols-7 gap-1 text-center text-[10px] font-medium text-slate-500">
+              {["일", "월", "화", "수", "목", "금", "토"].map((d) => (
+                <div key={d}>{d}</div>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-7 gap-1">
+              {dayCells.map((day, idx) => {
+                if (day === null) return <div key={`empty-${idx}`} />;
+                const key = `${viewYear}-${String(viewMonth + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+                const isSelected = key === value;
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => selectDay(day)}
+                    className={cn(
+                      "h-8 rounded-lg text-xs",
+                      isSelected ? "bg-blue-600 text-white" : "text-slate-700 hover:bg-slate-100"
+                    )}
+                  >
+                    {day}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="mt-3 flex justify-end">
+              <Button type="button" variant="outline" onClick={() => setOpen(false)}>
+                닫기
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
 }
 
 function formatDateKey(date: Date) {
@@ -403,6 +567,23 @@ type RiskMeetingItem = {
   createdByName?: string;
   createdByRole?: string;
   createdAt?: string | null;
+};
+
+type NewHireItem = {
+  id: string;
+  company?: string;
+  eduDate?: string;
+  name?: string;
+  birthDate?: string;
+  jobType?: string;
+  chemicals?: string;
+  fileName?: string;
+  fileUrl?: string;
+  storagePath?: string;
+  createdByUid?: string;
+  createdByName?: string;
+  createdByRole?: string;
+  createdAt?: any;
 };
 
 type ActivityLogItem = {
@@ -1155,6 +1336,32 @@ const [loginLoading, setLoginLoading] = useState(false);
   const [deleteNoticeOpen, setDeleteNoticeOpen] = useState(false);
 const [entryMessage, setEntryMessage] = useState("");
 const [riskMeetingMessage, setRiskMeetingMessage] = useState("");
+const [newHires, setNewHires] = useState<NewHireItem[]>([]);
+const [newHireInput, setNewHireInput] = useState(() => ({
+  company: "",
+  eduDate: getDefaultSelectedDateKey(),
+  name: "",
+  birthDate: "",
+  jobType: "",
+  chemicals: "",
+}));
+const [newHireFile, setNewHireFile] = useState<File | null>(null);
+const [newHireFileInputKey, setNewHireFileInputKey] = useState(0);
+const [newHireMessage, setNewHireMessage] = useState("");
+const [newHireSubmitting, setNewHireSubmitting] = useState(false);
+const [newHireBulkDownloading, setNewHireBulkDownloading] = useState(false);
+const [newHireCompanyFilter, setNewHireCompanyFilter] = useState("");
+const [newHireSelectedDate, setNewHireSelectedDate] = useState(() => getDefaultSelectedDateKey());
+const [editNewHirePopup, setEditNewHirePopup] = useState({
+  open: false,
+  itemId: "",
+  company: "",
+  eduDate: "",
+  name: "",
+  birthDate: "",
+  jobType: "",
+  chemicals: "",
+});
 
 const [editEntryPopup, setEditEntryPopup] = useState({
   open: false,
@@ -1735,14 +1942,17 @@ unsubscribeBuildingDetailImages();
     let unsubscribeUsers = () => {};
     let unsubscribeEntries = () => {};
     let unsubscribeRiskMeetings = () => {};
+    let unsubscribeNewHires = () => {};
 
     const unsubscribeAuth = onAuthStateChanged(auth, async (firebaseUser) => {
       unsubscribeUsers();
       unsubscribeEntries();
       unsubscribeRiskMeetings();
+      unsubscribeNewHires();
       setUsers([]);
       setEntries([]);
       setRiskMeetings([]);
+      setNewHires([]);
       setCurrentUser(null);
       setCurrentPage("menu");
 
@@ -1828,11 +2038,35 @@ unsubscribeBuildingDetailImages();
     setLoginMessage("일정 데이터를 불러오지 못했습니다.");
   }
 );
+        unsubscribeNewHires = onSnapshot(
+  collection(db, "newHires"),
+  (snapshot) =>
+    setNewHires(
+      snapshot.docs
+        .map(
+          (item) =>
+            ({
+              id: item.id,
+              ...(item.data() as Omit<NewHireItem, "id">),
+            }) satisfies NewHireItem
+        )
+        .sort((a, b) => {
+          const aTime = typeof a.createdAt?.toMillis === "function" ? a.createdAt.toMillis() : 0;
+          const bTime = typeof b.createdAt?.toMillis === "function" ? b.createdAt.toMillis() : 0;
+          return bTime - aTime;
+        })
+    ),
+  (error) => {
+    console.log("NEW HIRES SNAPSHOT ERROR:", error);
+    setLoginMessage("신규채용자 데이터를 불러오지 못했습니다.");
+  }
+);
       } catch {
         setCurrentUser(null);
         setUsers([]);
         setEntries([]);
         setRiskMeetings([]);
+        setNewHires([]);
         setLoginMessage("데이터를 불러오는 중 오류가 발생했습니다.");
       } finally {
         setIsAuthReady(true);
@@ -1844,6 +2078,7 @@ unsubscribeBuildingDetailImages();
       unsubscribeUsers();
       unsubscribeEntries();
       unsubscribeRiskMeetings();
+      unsubscribeNewHires();
     };
   }, [auth, db, isConfigured, isDemoMode]);
 
@@ -1882,6 +2117,9 @@ const canManageHeatwaveCompanies = currentUser?.role === "master" || currentUser
   if (currentUser.role === "master" || currentUser.role === "admin") return true;
   return Boolean(currentUser.companyName) && item?.company === currentUser.companyName;
 };
+const isNewHireAdmin = currentUser?.role === "master" || currentUser?.role === "admin";
+const canManualNewHireCompany = currentUser?.role === "master" || currentUser?.role === "admin";
+const newHireMyCompanyName = String(currentUser?.companyName || "").trim();
 
 useEffect(() => {
   const today = getTodayKey();
@@ -3784,6 +4022,7 @@ const handleDownloadSupplementWeekendExcel = () => {
   { key: "riskMeeting", title: "월간 위험성평가 회의 일정", description: "현재 월간 위험성평가 회의 일정 페이지로 이동", icon: ShieldCheck },
 { key: "heatwave", title: "혹서기", description: "혹서기 온습도계 업로드 현황 관리", icon: CalendarDays },
 { key: "supplementWork", title: "보충작업", description: "금일야간/명일조출, 명일·주말 보충작업 관리", icon: CalendarDays },
+{ key: "newHire", title: "신규채용자 등록", description: "신규채용자 배치전 정보 등록·관리", icon: Users },
   ...(canManageApprovals
     ? [{ key: "approval", title: "회원 승인 관리", description: "가입 신청 승인/반려 관리", icon: UserPlus }]
     : []),
@@ -3798,6 +4037,7 @@ const menuItemTints: Record<string, { bg: string; text: string }> = {
   riskMeeting: { bg: "bg-amber-50", text: "text-amber-600" },
   heatwave: { bg: "bg-orange-50", text: "text-orange-600" },
   supplementWork: { bg: "bg-purple-50", text: "text-purple-600" },
+  newHire: { bg: "bg-teal-50", text: "text-teal-600" },
   approval: { bg: "bg-rose-50", text: "text-rose-600" },
   activityLog: { bg: "bg-slate-100", text: "text-slate-600" },
 };
@@ -4068,6 +4308,48 @@ const heatSensitiveGrouped = useMemo(
 const heatSensitiveCompanyColorList = useMemo(
   () => getUniqueCompaniesFromRows(heatSensitiveRows),
   [heatSensitiveRows]
+);
+
+// 신규채용자 등록: 일반 사용자는 본인 업체 항목만, 관리자 이상은 전체를 본다.
+// 검색어는 업체명/이름 모두에 매칭한다.
+const visibleNewHires = useMemo(() => {
+  const scoped = isNewHireAdmin
+    ? newHires
+    : newHires.filter((item) => String(item.company || "").trim() === newHireMyCompanyName);
+
+  const keyword = newHireCompanyFilter.trim().toLowerCase();
+  if (!keyword) return scoped;
+
+  return scoped.filter(
+    (item) =>
+      String(item.company || "").toLowerCase().includes(keyword) ||
+      String(item.name || "").toLowerCase().includes(keyword)
+  );
+}, [newHires, isNewHireAdmin, newHireMyCompanyName, newHireCompanyFilter]);
+
+// 하단 달력에서 선택한 신규교육일자에 해당하는 항목만 출력표/일괄 다운로드에 보여준다.
+const newHiresForSelectedDate = useMemo(
+  () => visibleNewHires.filter((item) => String(item.eduDate || "") === newHireSelectedDate),
+  [visibleNewHires, newHireSelectedDate]
+);
+
+const newHireCompanyColorList = useMemo(
+  () =>
+    Array.from(
+      new Set(newHiresForSelectedDate.map((item) => String(item.company || "-").trim() || "-"))
+    ).sort((a, b) => a.localeCompare(b, "ko")),
+  [newHiresForSelectedDate]
+);
+
+const newHireGrouped = useMemo(
+  () =>
+    newHiresForSelectedDate.reduce<Record<string, NewHireItem[]>>((acc, item) => {
+      const key = String(item.company || "-").trim() || "-";
+      if (!acc[key]) acc[key] = [];
+      acc[key].push(item);
+      return acc;
+    }, {}),
+  [newHiresForSelectedDate]
 );
 
 useEffect(() => {
@@ -5134,6 +5416,302 @@ const handleUpdateRiskMeeting = async () => {
     console.log("RISK MEETING UPDATE ERROR:", error);
     setRiskMeetingMessage(error?.message || "일정 수정 중 오류가 발생했습니다.");
   }
+};
+
+// 신규채용자 등록: 배치전 파일 선택 시 형식/용량만 즉시 검증하고, 실제 업로드는
+// "등록" 버튼을 눌렀을 때 다른 입력값과 함께 한 번에 처리한다.
+const handleSelectNewHireFile = (event: React.ChangeEvent<HTMLInputElement>) => {
+  const file = event.target.files?.[0];
+
+  if (!file) {
+    setNewHireFile(null);
+    return;
+  }
+
+  const isAllowedType = file.type.startsWith("image/") || file.type === "application/pdf";
+
+  if (!isAllowedType) {
+    setNewHireMessage("배치전 파일은 사진 파일 또는 PDF 파일만 업로드할 수 있습니다.");
+    event.target.value = "";
+    setNewHireFile(null);
+    return;
+  }
+
+  if (file.size > MAX_NEW_HIRE_FILE_SIZE) {
+    setNewHireMessage("배치전 파일은 10MB 이하만 업로드할 수 있습니다.");
+    event.target.value = "";
+    setNewHireFile(null);
+    return;
+  }
+
+  setNewHireMessage("");
+  setNewHireFile(file);
+};
+
+const handleAddNewHire = async () => {
+  setNewHireMessage("");
+
+  if (!currentUser || !canEditDabs) {
+    setNewHireMessage("승인된 계정으로 로그인한 뒤 등록할 수 있습니다.");
+    return;
+  }
+
+  const companyName = canManualNewHireCompany
+    ? newHireInput.company.trim()
+    : newHireMyCompanyName;
+
+  if (!companyName) {
+    setNewHireMessage("업체명을 입력하세요.");
+    return;
+  }
+
+  if (!newHireInput.eduDate) {
+    setNewHireMessage("신규교육일자를 입력하세요.");
+    return;
+  }
+
+  if (!newHireInput.name.trim()) {
+    setNewHireMessage("이름을 입력하세요.");
+    return;
+  }
+
+  if (!newHireInput.birthDate) {
+    setNewHireMessage("생년월일을 입력하세요.");
+    return;
+  }
+
+  if (!newHireInput.jobType.trim()) {
+    setNewHireMessage("직종(작업내용)을 입력하세요.");
+    return;
+  }
+
+  if (!newHireFile) {
+    setNewHireMessage("배치전 파일을 업로드하세요.");
+    return;
+  }
+
+  if (!db || !storage) {
+    setNewHireMessage("Firebase 연결 오류");
+    return;
+  }
+
+  setNewHireSubmitting(true);
+
+  try {
+    const safeCompanyName = companyName.replace(/[\\/:*?"<>|]/g, "-");
+    const safeFileName = newHireFile.name.replace(/[\\/:*?"<>|]/g, "-");
+    const storagePath = `newHireFiles/${safeCompanyName}/${Date.now()}-${safeFileName}`;
+    const fileRef = storageRef(storage, storagePath);
+
+    await uploadBytes(fileRef, newHireFile);
+    const fileUrl = await getDownloadURL(fileRef);
+
+    await addDoc(collection(db, "newHires"), {
+      company: companyName,
+      eduDate: newHireInput.eduDate,
+      name: newHireInput.name.trim(),
+      birthDate: newHireInput.birthDate,
+      jobType: newHireInput.jobType.trim(),
+      chemicals: newHireInput.chemicals.trim(),
+      fileName: newHireFile.name,
+      fileUrl,
+      storagePath,
+      createdByUid: currentUser.uid || "",
+      createdByName: currentUser.name || "",
+      createdByRole: currentUser.role || "general",
+      createdAt: serverTimestamp(),
+    });
+
+    await writeActivityLog({
+      action: "입력",
+      page: "신규채용자 등록",
+      target: companyName,
+      detail: `${newHireInput.name.trim()} / ${newHireInput.eduDate} / ${newHireInput.birthDate}`,
+    });
+
+    setNewHireInput({
+      company: canManualNewHireCompany ? "" : companyName,
+      eduDate: newHireInput.eduDate,
+      name: "",
+      birthDate: "",
+      jobType: "",
+      chemicals: "",
+    });
+    setNewHireFile(null);
+    setNewHireFileInputKey((key) => key + 1);
+    setNewHireSelectedDate(newHireInput.eduDate);
+    setNewHireMessage("등록되었습니다.");
+  } catch (error: any) {
+    console.log("NEW HIRE ADD ERROR:", error);
+    setNewHireMessage(`등록 중 오류가 발생했습니다. (${error?.code || error?.message || "원인 불명"})`);
+  }
+
+  setNewHireSubmitting(false);
+};
+
+const handleUpdateNewHire = async () => {
+  setNewHireMessage("");
+
+  const targetItem = newHires.find((item) => item.id === editNewHirePopup.itemId);
+
+  if (!targetItem) {
+    setNewHireMessage("수정할 항목을 찾을 수 없습니다.");
+    return;
+  }
+
+  if (!canDeleteOwnItem(targetItem)) {
+    setDeleteNoticeOpen(true);
+    setNewHireMessage("본인이 등록한 항목만 수정할 수 있습니다.");
+    return;
+  }
+
+  const companyName = canManualNewHireCompany
+    ? editNewHirePopup.company.trim()
+    : newHireMyCompanyName;
+
+  if (
+    !companyName ||
+    !editNewHirePopup.eduDate ||
+    !editNewHirePopup.name.trim() ||
+    !editNewHirePopup.birthDate ||
+    !editNewHirePopup.jobType.trim()
+  ) {
+    setNewHireMessage("필수 항목을 모두 입력하세요.");
+    return;
+  }
+
+  if (!db) {
+    setNewHireMessage("Firebase 연결이 없습니다.");
+    return;
+  }
+
+  try {
+    await updateDoc(doc(db, "newHires", editNewHirePopup.itemId), {
+      company: companyName,
+      eduDate: editNewHirePopup.eduDate,
+      name: editNewHirePopup.name.trim(),
+      birthDate: editNewHirePopup.birthDate,
+      jobType: editNewHirePopup.jobType.trim(),
+      chemicals: editNewHirePopup.chemicals.trim(),
+    });
+
+    await writeActivityLog({
+      action: "수정",
+      page: "신규채용자 등록",
+      target: companyName,
+      detail: `${editNewHirePopup.name.trim()} / ${editNewHirePopup.eduDate} / ${editNewHirePopup.birthDate}`,
+    });
+
+    setEditNewHirePopup({
+      open: false,
+      itemId: "",
+      company: "",
+      eduDate: "",
+      name: "",
+      birthDate: "",
+      jobType: "",
+      chemicals: "",
+    });
+    setNewHireMessage("수정되었습니다.");
+  } catch (error) {
+    console.log("NEW HIRE UPDATE ERROR:", error);
+    setNewHireMessage("수정 중 오류가 발생했습니다.");
+  }
+};
+
+const handleDeleteNewHire = async (itemId: string) => {
+  setNewHireMessage("");
+
+  const targetItem = newHires.find((item) => item.id === itemId);
+
+  if (!canDeleteOwnItem(targetItem)) {
+    setDeleteNoticeOpen(true);
+    setNewHireMessage("본인이 등록한 항목만 삭제할 수 있습니다.");
+    return;
+  }
+
+  if (!db) {
+    setNewHireMessage("Firebase 연결이 없습니다.");
+    return;
+  }
+
+  try {
+    if (targetItem?.storagePath && storage) {
+      try {
+        await deleteObject(storageRef(storage, targetItem.storagePath));
+      } catch {
+        console.log("배치전파일 삭제 실패:", targetItem.storagePath);
+      }
+    }
+
+    await deleteDoc(doc(db, "newHires", itemId));
+
+    await writeActivityLog({
+      action: "삭제",
+      page: "신규채용자 등록",
+      target: targetItem?.company || "",
+      detail: `${targetItem?.name || ""} / ${targetItem?.birthDate || ""}`,
+    });
+
+    setNewHireMessage("삭제되었습니다.");
+  } catch (error) {
+    console.log("NEW HIRE DELETE ERROR:", error);
+    setNewHireMessage("삭제 중 오류가 발생했습니다.");
+  }
+};
+
+// 일괄 다운로드 대상은 항상 "현재 화면에 보이는(권한 + 선택한 신규교육일자로 이미 필터링된)" 목록 그대로이므로,
+// 일반 사용자는 본인 업체 파일만, 관리자 이상은 전체 파일을, 둘 다 하단 달력에서 선택한 날짜 기준으로 다운로드한다.
+const handleBulkDownloadNewHireFiles = async () => {
+  if (!currentUser) {
+    setNewHireMessage("로그인 후 다운로드할 수 있습니다.");
+    return;
+  }
+
+  const targets = newHiresForSelectedDate.filter((item) => item.fileUrl);
+
+  if (targets.length === 0) {
+    setNewHireMessage("다운로드할 배치전 파일이 없습니다.");
+    return;
+  }
+
+  setNewHireBulkDownloading(true);
+  setNewHireMessage("");
+
+  try {
+    for (const item of targets) {
+      try {
+        const response = await fetch(item.fileUrl as string);
+        const blob = await response.blob();
+        const safeName = `${(item.company || "미지정").replace(/[\\/:*?"<>|]/g, "_")}_${(item.name || "").replace(/[\\/:*?"<>|]/g, "_")}_${item.fileName || "배치전파일"}`;
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = safeName;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        URL.revokeObjectURL(url);
+        await new Promise((resolve) => setTimeout(resolve, 300));
+      } catch {
+        console.log("배치전파일 다운로드 실패:", item.fileName);
+      }
+    }
+
+    setNewHireMessage(`${targets.length}개 파일 다운로드를 시작했습니다.`);
+
+    await writeActivityLog({
+      action: "다운로드",
+      page: "신규채용자 등록",
+      target: isNewHireAdmin ? "전체" : newHireMyCompanyName,
+      detail: `배치전 파일 일괄 다운로드 / ${newHireSelectedDate} / ${targets.length}건`,
+    });
+  } catch (error) {
+    console.log("NEW HIRE BULK DOWNLOAD ERROR:", error);
+    setNewHireMessage("다운로드 중 오류가 발생했습니다.");
+  }
+
+  setNewHireBulkDownloading(false);
 };
 
   const handleLogin = async () => {
@@ -12251,6 +12829,540 @@ const myComplete = myImageTarget &&
     </div>
   );
 
+  const renderNewHirePage = () => (
+    <div className="space-y-4 sm:space-y-6">
+      {renderTopBar()}
+
+      {editNewHirePopup.open && (
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 p-3 sm:items-center sm:p-4">
+          <div className="w-full max-w-sm rounded-3xl bg-white p-4 shadow-2xl sm:p-6">
+            <div className="text-base font-semibold text-slate-900">신규채용자 정보 수정</div>
+
+            {canManualNewHireCompany && (
+              <div className="mt-4 space-y-2">
+                <label className="text-xs font-medium text-slate-600">업체명</label>
+                <Input
+                  value={editNewHirePopup.company}
+                  onChange={(e) => setEditNewHirePopup((prev) => ({ ...prev, company: e.target.value }))}
+                  placeholder="업체명 입력"
+                />
+              </div>
+            )}
+
+            <div className="mt-4 space-y-2">
+              <label className="text-xs font-medium text-slate-600">신규교육일자</label>
+              <Input
+                type="date"
+                value={editNewHirePopup.eduDate}
+                onChange={(e) => setEditNewHirePopup((prev) => ({ ...prev, eduDate: e.target.value }))}
+              />
+            </div>
+
+            <div className="mt-4 space-y-2">
+              <label className="text-xs font-medium text-slate-600">이름</label>
+              <Input
+                value={editNewHirePopup.name}
+                onChange={(e) => setEditNewHirePopup((prev) => ({ ...prev, name: e.target.value }))}
+                placeholder="이름 입력"
+              />
+            </div>
+
+            <div className="mt-4 space-y-2">
+              <label className="text-xs font-medium text-slate-600">생년월일</label>
+              <BirthDateInput
+                value={editNewHirePopup.birthDate}
+                onChange={(next) => setEditNewHirePopup((prev) => ({ ...prev, birthDate: next }))}
+              />
+            </div>
+
+            <div className="mt-4 space-y-2">
+              <label className="text-xs font-medium text-slate-600">직종(작업내용)</label>
+              <Input
+                value={editNewHirePopup.jobType}
+                onChange={(e) => setEditNewHirePopup((prev) => ({ ...prev, jobType: e.target.value }))}
+                placeholder="직종/작업내용 입력"
+              />
+            </div>
+
+            <div className="mt-4 space-y-2">
+              <label className="text-xs font-medium text-slate-600">취급화학물질</label>
+              <Input
+                value={editNewHirePopup.chemicals}
+                onChange={(e) => setEditNewHirePopup((prev) => ({ ...prev, chemicals: e.target.value }))}
+                placeholder="해당 없으면 비워두세요"
+              />
+            </div>
+
+            <div className="mt-2 text-[11px] text-slate-400">
+              배치전 파일은 여기서 바꿀 수 없습니다. 파일을 바꾸려면 삭제 후 다시 등록하세요.
+            </div>
+
+            <div className="mt-5 flex flex-col gap-2 sm:flex-row sm:justify-end">
+              <Button
+                variant="outline"
+                className="w-full lg:w-auto"
+                onClick={() =>
+                  setEditNewHirePopup({
+                    open: false,
+                    itemId: "",
+                    company: "",
+                    eduDate: "",
+                    name: "",
+                    birthDate: "",
+                    jobType: "",
+                    chemicals: "",
+                  })
+                }
+              >
+                취소
+              </Button>
+
+              <Button className="w-full lg:w-auto" onClick={handleUpdateNewHire}>
+                저장
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {deleteNoticeOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+          <div className="w-full max-w-sm rounded-3xl bg-white p-6 shadow-2xl">
+            <div className="text-lg font-semibold text-slate-900">안내</div>
+            <div className="mt-3 text-sm text-slate-600">삭제는 관리자에게 요청</div>
+            <div className="mt-6 flex justify-end">
+              <Button onClick={() => setDeleteNoticeOpen(false)}>확인</Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <div className="flex flex-wrap justify-between gap-3">
+        <div className="flex flex-wrap gap-2">
+          <Button variant="outline" onClick={handleBulkDownloadNewHireFiles} disabled={newHireBulkDownloading}>
+            {newHireBulkDownloading ? "다운로드 중..." : "배치전 파일 일괄 다운로드"}
+          </Button>
+        </div>
+
+        <Button variant="outline" onClick={() => setCurrentPage("menu")}>
+          메뉴로 돌아가기
+        </Button>
+      </div>
+
+      <Card className="rounded-[24px] border-0 shadow-sm">
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <Users className="h-5 w-5" />
+            신규채용자 등록
+          </CardTitle>
+        </CardHeader>
+
+        <CardContent className="space-y-4">
+          {!currentUser ? (
+            <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50 p-6 text-sm text-slate-500">
+              등록은 승인된 계정으로 로그인한 뒤 사용할 수 있습니다.
+            </div>
+          ) : (
+            <>
+              <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
+                <div className="space-y-1">
+                  <label className="text-xs font-medium text-slate-600">업체명</label>
+                  {canManualNewHireCompany ? (
+                    <Input
+                      value={newHireInput.company}
+                      onChange={(e) => setNewHireInput((prev) => ({ ...prev, company: e.target.value }))}
+                      placeholder="업체명 입력"
+                    />
+                  ) : (
+                    <div className="flex h-10 items-center rounded-2xl border border-slate-200 bg-slate-50 px-3 text-sm text-slate-500">
+                      {newHireMyCompanyName || "업체 정보 없음"}
+                    </div>
+                  )}
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-medium text-slate-600">신규교육일자</label>
+                  <Input
+                    type="date"
+                    value={newHireInput.eduDate}
+                    onChange={(e) => setNewHireInput((prev) => ({ ...prev, eduDate: e.target.value }))}
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-medium text-slate-600">이름</label>
+                  <Input
+                    value={newHireInput.name}
+                    onChange={(e) => setNewHireInput((prev) => ({ ...prev, name: e.target.value }))}
+                    placeholder="이름 입력"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-medium text-slate-600">생년월일</label>
+                  <BirthDateInput
+                    value={newHireInput.birthDate}
+                    onChange={(next) => setNewHireInput((prev) => ({ ...prev, birthDate: next }))}
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-medium text-slate-600">직종(작업내용)</label>
+                  <Input
+                    value={newHireInput.jobType}
+                    onChange={(e) => setNewHireInput((prev) => ({ ...prev, jobType: e.target.value }))}
+                    placeholder="직종(작업내용) 입력"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-medium text-slate-600">취급화학물질</label>
+                  <Input
+                    value={newHireInput.chemicals}
+                    onChange={(e) => setNewHireInput((prev) => ({ ...prev, chemicals: e.target.value }))}
+                    placeholder="해당 없으면 비워두세요"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-medium text-slate-600">배치전파일 (사진/PDF)</label>
+                  <Input
+                    key={newHireFileInputKey}
+                    type="file"
+                    accept="image/*,.pdf"
+                    onChange={handleSelectNewHireFile}
+                    className="h-auto py-2"
+                  />
+                  {newHireFile && (
+                    <div className="truncate text-[11px] text-slate-500">선택됨: {newHireFile.name}</div>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="text-xs text-slate-500">
+                  작성자: {currentUser.name} · {currentUser.companyName} · {getRoleLabel(currentUser.role || "general")}
+                </div>
+
+                <Button onClick={handleAddNewHire} disabled={newHireSubmitting} className="w-full md:w-auto">
+                  {newHireSubmitting ? "등록 중..." : "등록"}
+                </Button>
+              </div>
+            </>
+          )}
+
+          {newHireMessage && <div className="text-sm text-slate-600">{newHireMessage}</div>}
+        </CardContent>
+      </Card>
+
+      <Card className="rounded-[24px] border-0 shadow-sm">
+        <CardHeader className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+          <div>
+            <CardTitle>등록 목록 {isNewHireAdmin ? "(전체 업체)" : "(본인 업체)"}</CardTitle>
+            <div className="mt-1 flex items-center gap-2 text-xs text-slate-500">
+              <span>
+                선택 일자(신규교육일자): <span className="font-semibold text-slate-700">{formatMonthDay(newHireSelectedDate)}</span>
+              </span>
+              {newHireSelectedDate !== getDefaultSelectedDateKey() && (
+                <button
+                  type="button"
+                  onClick={() => setNewHireSelectedDate(getDefaultSelectedDateKey())}
+                  className="rounded-full border border-slate-300 px-2 py-0.5 text-slate-500 hover:bg-slate-100"
+                >
+                  기본 날짜로 이동
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="relative w-full md:w-64">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+            <Input
+              className="pl-9"
+              value={newHireCompanyFilter}
+              onChange={(e) => setNewHireCompanyFilter(e.target.value)}
+              placeholder="업체명/이름 검색"
+            />
+          </div>
+        </CardHeader>
+
+        <CardContent className="space-y-3">
+          <div className="space-y-3 lg:hidden">
+            {newHiresForSelectedDate.length === 0 ? (
+              <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50 p-6 text-center text-sm text-slate-400">
+                선택한 날짜에 등록된 신규채용자가 없습니다.
+              </div>
+            ) : (
+              newHiresForSelectedDate.map((item) => {
+                const color = getCompanyColorByList(item.company || "-", newHireCompanyColorList);
+                const age = calculateKoreanAge(item.birthDate);
+                const isElderly = age !== null && age >= 60;
+                const isSuperElderly = age !== null && age >= 66;
+                const hasChemical = Boolean((item.chemicals || "").trim());
+
+                return (
+                  <div key={item.id} className="rounded-2xl border border-slate-300 bg-white p-4 shadow-sm">
+                    <div className="mb-3 flex items-start justify-between gap-3">
+                      <div>
+                        <div
+                          className={cn(
+                            "inline-flex rounded-full border px-2 py-0.5 text-xs font-medium",
+                            color.bg,
+                            color.border,
+                            color.text
+                          )}
+                        >
+                          {item.company}
+                        </div>
+                        <div className="mt-1 text-sm font-semibold text-slate-900">{item.name}</div>
+                      </div>
+
+                      <div className="flex shrink-0 gap-1">
+                        {canAdminEditDabsItem && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setEditNewHirePopup({
+                                open: true,
+                                itemId: item.id,
+                                company: item.company || "",
+                                eduDate: item.eduDate || "",
+                                name: item.name || "",
+                                birthDate: item.birthDate || "",
+                                jobType: item.jobType || "",
+                                chemicals: item.chemicals || "",
+                              })
+                            }
+                            className="rounded-full border border-slate-300 px-2 py-1 text-[11px] text-slate-500 hover:bg-slate-100"
+                          >
+                            수정
+                          </button>
+                        )}
+
+                        {canDeleteOwnItem(item) && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteNewHire(item.id)}
+                            className="rounded-full border border-slate-300 p-1 text-slate-500 hover:bg-slate-100"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="space-y-1 text-sm text-slate-600">
+                      <div>신규교육일자: {item.eduDate || "-"}</div>
+                      <div>생년월일: {item.birthDate || "-"}</div>
+                      <div>직종(작업내용): {item.jobType || "-"}</div>
+                      <div>취급화학물질: {item.chemicals || "-"}</div>
+                      <div>
+                        배치전파일:{" "}
+                        {item.fileUrl ? (
+                          <a href={item.fileUrl} target="_blank" rel="noreferrer" className="text-blue-600 underline">
+                            파일보기
+                          </a>
+                        ) : (
+                          "-"
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      <span
+                        className={cn(
+                          "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-semibold",
+                          isElderly ? "bg-amber-50 text-amber-700" : "bg-slate-50 text-slate-300"
+                        )}
+                      >
+                        {isElderly && <Check className="h-3.5 w-3.5" />} 고령자
+                      </span>
+
+                      <span
+                        className={cn(
+                          "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-semibold",
+                          isSuperElderly ? "bg-red-50 text-red-700" : "bg-slate-50 text-slate-300"
+                        )}
+                      >
+                        {isSuperElderly && <Check className="h-3.5 w-3.5" />} 초고령자
+                      </span>
+
+                      <span
+                        className={cn(
+                          "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-semibold",
+                          hasChemical ? "bg-purple-50 text-purple-700" : "bg-slate-50 text-slate-300"
+                        )}
+                      >
+                        {hasChemical && <Check className="h-3.5 w-3.5" />} 화학물질
+                      </span>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+
+          <div className="hidden overflow-x-auto lg:block">
+            <table className="w-full table-fixed border-collapse bg-white text-sm">
+              <colgroup>
+                <col style={{ width: "10%" }} />
+                <col style={{ width: "8%" }} />
+                <col style={{ width: "8%" }} />
+                <col style={{ width: "10%" }} />
+                <col style={{ width: "11%" }} />
+                <col style={{ width: "11%" }} />
+                <col style={{ width: "9%" }} />
+                <col style={{ width: "7%" }} />
+                <col style={{ width: "7%" }} />
+                <col style={{ width: "7%" }} />
+                <col style={{ width: "10%" }} />
+              </colgroup>
+
+              <thead>
+                <tr className="bg-slate-100 text-slate-800">
+                  <th className="border border-slate-300 px-3 py-2 text-left">업체명</th>
+                  <th className="border border-slate-300 px-3 py-2 text-left">신규교육일자</th>
+                  <th className="border border-slate-300 px-3 py-2 text-left">이름</th>
+                  <th className="border border-slate-300 px-3 py-2 text-left">생년월일</th>
+                  <th className="border border-slate-300 px-3 py-2 text-left">직종(작업내용)</th>
+                  <th className="border border-slate-300 px-3 py-2 text-left">취급화학물질</th>
+                  <th className="border border-slate-300 px-3 py-2 text-left">배치전파일</th>
+                  <th className="border border-slate-300 px-3 py-2 text-center">고령자</th>
+                  <th className="border border-slate-300 px-3 py-2 text-center">초고령자</th>
+                  <th className="border border-slate-300 px-3 py-2 text-center">화학물질</th>
+                  <th className="border border-slate-300 px-3 py-2 text-center">관리</th>
+                </tr>
+              </thead>
+
+              <tbody>
+                {newHiresForSelectedDate.length === 0 ? (
+                  <tr>
+                    <td className="border border-slate-300 px-3 py-2 text-center text-slate-300" colSpan={11}>
+                      선택한 날짜에 등록된 신규채용자가 없습니다.
+                    </td>
+                  </tr>
+                ) : (
+                  Object.entries(newHireGrouped).map(([company, list]) =>
+                    list.map((item, index) => {
+                      const age = calculateKoreanAge(item.birthDate);
+                      const isElderly = age !== null && age >= 60;
+                      const isSuperElderly = age !== null && age >= 66;
+                      const hasChemical = Boolean((item.chemicals || "").trim());
+
+                      return (
+                        <tr key={item.id}>
+                          {index === 0 && (
+                            <td
+                              rowSpan={list.length}
+                              className="border border-slate-300 px-3 py-2 align-top font-semibold"
+                            >
+                              {company}
+                            </td>
+                          )}
+
+                          <td className="border border-slate-300 px-3 py-2 align-top">{item.eduDate}</td>
+                          <td className="border border-slate-300 px-3 py-2 align-top">{item.name}</td>
+                          <td className="border border-slate-300 px-3 py-2 align-top">{item.birthDate}</td>
+                          <td className="border border-slate-300 px-3 py-2 align-top">{item.jobType}</td>
+                          <td className="border border-slate-300 px-3 py-2 align-top">{item.chemicals || "-"}</td>
+
+                          <td className="border border-slate-300 px-3 py-2 align-top">
+                            {item.fileUrl ? (
+                              <a
+                                href={item.fileUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="text-blue-600 underline"
+                              >
+                                파일보기
+                              </a>
+                            ) : (
+                              "-"
+                            )}
+                          </td>
+
+                          <td className="border border-slate-300 px-3 py-2 text-center">
+                            {isElderly ? (
+                              <Check className="mx-auto h-4 w-4 text-amber-600" />
+                            ) : (
+                              <span className="text-slate-300">-</span>
+                            )}
+                          </td>
+
+                          <td className="border border-slate-300 px-3 py-2 text-center">
+                            {isSuperElderly ? (
+                              <Check className="mx-auto h-4 w-4 text-red-600" />
+                            ) : (
+                              <span className="text-slate-300">-</span>
+                            )}
+                          </td>
+
+                          <td className="border border-slate-300 px-3 py-2 text-center">
+                            {hasChemical ? (
+                              <Check className="mx-auto h-4 w-4 text-purple-600" />
+                            ) : (
+                              <span className="text-slate-300">-</span>
+                            )}
+                          </td>
+
+                          <td className="border border-slate-300 px-3 py-2 text-center">
+                            <div className="flex justify-center gap-1">
+                              {canAdminEditDabsItem && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setEditNewHirePopup({
+                                      open: true,
+                                      itemId: item.id,
+                                      company: item.company || "",
+                                      eduDate: item.eduDate || "",
+                                      name: item.name || "",
+                                      birthDate: item.birthDate || "",
+                                      jobType: item.jobType || "",
+                                      chemicals: item.chemicals || "",
+                                    })
+                                  }
+                                  className="rounded-full border border-slate-300 px-2 py-1 text-[11px] text-slate-500 hover:bg-slate-100"
+                                >
+                                  수정
+                                </button>
+                              )}
+
+                              {canDeleteOwnItem(item) && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteNewHire(item.id)}
+                                  className="rounded-full border border-slate-300 p-1 text-slate-500 hover:bg-slate-100"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )
+                )}
+              </tbody>
+            </table>
+          </div>
+        </CardContent>
+      </Card>
+
+      {renderBottomCalendar({
+        activeDate: newHireSelectedDate,
+        onSelectDate: setNewHireSelectedDate,
+        items: visibleNewHires.map((item) => ({
+          id: item.id,
+          date: item.eduDate || "",
+          startTime: item.name || "-",
+          companyName: item.company || "-",
+        })),
+      })}
+    </div>
+  );
+
   const formatActivityLogTime = (value: any) => {
   if (!value) return "-";
 
@@ -13517,6 +14629,8 @@ return (
   renderActivityLogPage()
 ) : currentPage === "riskMeeting" ? (
   renderRiskMeetingPage()
+) : currentPage === "newHire" ? (
+  renderNewHirePage()
 ) : (
   renderEducationPage()
 )}
