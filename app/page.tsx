@@ -87,6 +87,7 @@ function getDefaultEndTime(startTime: string) {
 const MAX_HEATWAVE_IMAGE_FILE_SIZE = 5 * 1024 * 1024;
 const MAX_HEATWAVE_EXCEL_FILE_SIZE = 10 * 1024 * 1024;
 const MAX_NEW_HIRE_FILE_SIZE = 10 * 1024 * 1024;
+const MAX_NEW_HIRE_FILE_COUNT = 10;
 // 만 나이(국제 나이) 기준: 생년월일로부터 오늘까지 꽉 채운 연수.
 // "YYYY-MM-DD" 문자열을 UTC 파싱(new Date(string))이 아니라 로컬 날짜 생성자로 직접
 // 분해해서 넣는다 - 이 파일의 다른 날짜 처리(selectedDateObject 등)와 동일한 방식으로,
@@ -569,6 +570,12 @@ type RiskMeetingItem = {
   createdAt?: string | null;
 };
 
+type NewHireFileItem = {
+  fileName: string;
+  fileUrl: string;
+  storagePath?: string;
+};
+
 type NewHireItem = {
   id: string;
   company?: string;
@@ -577,14 +584,28 @@ type NewHireItem = {
   birthDate?: string;
   jobType?: string;
   chemicals?: string;
+  // 신규 등록분은 files(여러 장)에 저장된다. fileName/fileUrl/storagePath는
+  // 이 기능이 파일 1장만 지원하던 시절에 등록된 기존 문서와의 호환을 위해 남겨둔다.
   fileName?: string;
   fileUrl?: string;
   storagePath?: string;
+  files?: NewHireFileItem[];
   createdByUid?: string;
   createdByName?: string;
   createdByRole?: string;
   createdAt?: any;
 };
+
+// 신규채용자 항목 하나의 배치전 파일 목록을, 예전(단일 파일) 문서와 새(여러 파일) 문서
+// 양쪽 모두에서 동일한 형태로 뽑아낸다.
+function getNewHireFiles(item?: NewHireItem | null): NewHireFileItem[] {
+  if (!item) return [];
+  if (item.files && item.files.length > 0) return item.files;
+  if (item.fileUrl) {
+    return [{ fileName: item.fileName || "배치전파일", fileUrl: item.fileUrl, storagePath: item.storagePath }];
+  }
+  return [];
+}
 
 type ActivityLogItem = {
   id: string;
@@ -1345,7 +1366,7 @@ const [newHireInput, setNewHireInput] = useState(() => ({
   jobType: "",
   chemicals: "",
 }));
-const [newHireFile, setNewHireFile] = useState<File | null>(null);
+const [newHireFiles, setNewHireFiles] = useState<File[]>([]);
 const [newHireFileInputKey, setNewHireFileInputKey] = useState(0);
 const [newHireMessage, setNewHireMessage] = useState("");
 const [newHireSubmitting, setNewHireSubmitting] = useState(false);
@@ -5418,34 +5439,47 @@ const handleUpdateRiskMeeting = async () => {
   }
 };
 
-// 신규채용자 등록: 배치전 파일 선택 시 형식/용량만 즉시 검증하고, 실제 업로드는
-// "등록" 버튼을 눌렀을 때 다른 입력값과 함께 한 번에 처리한다.
-const handleSelectNewHireFile = (event: React.ChangeEvent<HTMLInputElement>) => {
-  const file = event.target.files?.[0];
+// 신규채용자 등록: 배치전 파일은 사진이 여러 장인 경우가 많아 한 번에 여러 장을 선택할 수 있다.
+// 선택 시 형식/용량/개수만 즉시 검증하고, 실제 업로드는 "등록" 버튼을 눌렀을 때
+// 다른 입력값과 함께 한 번에 처리한다.
+const handleSelectNewHireFiles = (event: React.ChangeEvent<HTMLInputElement>) => {
+  const files = Array.from(event.target.files || []);
 
-  if (!file) {
-    setNewHireFile(null);
+  if (files.length === 0) {
     return;
   }
 
-  const isAllowedType = file.type.startsWith("image/") || file.type === "application/pdf";
+  if (files.length > MAX_NEW_HIRE_FILE_COUNT) {
+    setNewHireMessage(`배치전 파일은 한 번에 최대 ${MAX_NEW_HIRE_FILE_COUNT}개까지 업로드할 수 있습니다.`);
+    event.target.value = "";
+    return;
+  }
 
-  if (!isAllowedType) {
+  const invalidTypeFile = files.find(
+    (file) => !(file.type.startsWith("image/") || file.type === "application/pdf")
+  );
+
+  if (invalidTypeFile) {
     setNewHireMessage("배치전 파일은 사진 파일 또는 PDF 파일만 업로드할 수 있습니다.");
     event.target.value = "";
-    setNewHireFile(null);
     return;
   }
 
-  if (file.size > MAX_NEW_HIRE_FILE_SIZE) {
-    setNewHireMessage("배치전 파일은 10MB 이하만 업로드할 수 있습니다.");
+  const oversizedFile = files.find((file) => file.size > MAX_NEW_HIRE_FILE_SIZE);
+
+  if (oversizedFile) {
+    setNewHireMessage("배치전 파일은 각각 10MB 이하만 업로드할 수 있습니다.");
     event.target.value = "";
-    setNewHireFile(null);
     return;
   }
 
   setNewHireMessage("");
-  setNewHireFile(file);
+  setNewHireFiles(files);
+};
+
+const removeNewHireFileAt = (index: number) => {
+  setNewHireFiles((prev) => prev.filter((_, i) => i !== index));
+  setNewHireFileInputKey((key) => key + 1);
 };
 
 const handleAddNewHire = async () => {
@@ -5485,8 +5519,8 @@ const handleAddNewHire = async () => {
     return;
   }
 
-  if (!newHireFile) {
-    setNewHireMessage("배치전 파일을 업로드하세요.");
+  if (newHireFiles.length === 0) {
+    setNewHireMessage("배치전 파일을 1개 이상 업로드하세요.");
     return;
   }
 
@@ -5499,12 +5533,19 @@ const handleAddNewHire = async () => {
 
   try {
     const safeCompanyName = companyName.replace(/[\\/:*?"<>|]/g, "-");
-    const safeFileName = newHireFile.name.replace(/[\\/:*?"<>|]/g, "-");
-    const storagePath = `newHireFiles/${safeCompanyName}/${Date.now()}-${safeFileName}`;
-    const fileRef = storageRef(storage, storagePath);
+    const uploadedFiles: NewHireFileItem[] = [];
 
-    await uploadBytes(fileRef, newHireFile);
-    const fileUrl = await getDownloadURL(fileRef);
+    for (let i = 0; i < newHireFiles.length; i++) {
+      const file = newHireFiles[i];
+      const safeFileName = file.name.replace(/[\\/:*?"<>|]/g, "-");
+      const storagePath = `newHireFiles/${safeCompanyName}/${Date.now()}-${i}-${safeFileName}`;
+      const fileRef = storageRef(storage, storagePath);
+
+      await uploadBytes(fileRef, file);
+      const fileUrl = await getDownloadURL(fileRef);
+
+      uploadedFiles.push({ fileName: file.name, fileUrl, storagePath });
+    }
 
     await addDoc(collection(db, "newHires"), {
       company: companyName,
@@ -5513,9 +5554,7 @@ const handleAddNewHire = async () => {
       birthDate: newHireInput.birthDate,
       jobType: newHireInput.jobType.trim(),
       chemicals: newHireInput.chemicals.trim(),
-      fileName: newHireFile.name,
-      fileUrl,
-      storagePath,
+      files: uploadedFiles,
       createdByUid: currentUser.uid || "",
       createdByName: currentUser.name || "",
       createdByRole: currentUser.role || "general",
@@ -5537,7 +5576,7 @@ const handleAddNewHire = async () => {
       jobType: "",
       chemicals: "",
     });
-    setNewHireFile(null);
+    setNewHireFiles([]);
     setNewHireFileInputKey((key) => key + 1);
     setNewHireSelectedDate(newHireInput.eduDate);
     setNewHireMessage("등록되었습니다.");
@@ -5636,11 +5675,14 @@ const handleDeleteNewHire = async (itemId: string) => {
   }
 
   try {
-    if (targetItem?.storagePath && storage) {
-      try {
-        await deleteObject(storageRef(storage, targetItem.storagePath));
-      } catch {
-        console.log("배치전파일 삭제 실패:", targetItem.storagePath);
+    if (storage) {
+      for (const file of getNewHireFiles(targetItem)) {
+        if (!file.storagePath) continue;
+        try {
+          await deleteObject(storageRef(storage, file.storagePath));
+        } catch {
+          console.log("배치전파일 삭제 실패:", file.storagePath);
+        }
       }
     }
 
@@ -5668,7 +5710,9 @@ const handleBulkDownloadNewHireFiles = async () => {
     return;
   }
 
-  const targets = newHiresForSelectedDate.filter((item) => item.fileUrl);
+  const targets = newHiresForSelectedDate
+    .map((item) => ({ item, files: getNewHireFiles(item) }))
+    .filter((entry) => entry.files.length > 0);
 
   if (targets.length === 0) {
     setNewHireMessage("다운로드할 배치전 파일이 없습니다.");
@@ -5678,33 +5722,40 @@ const handleBulkDownloadNewHireFiles = async () => {
   setNewHireBulkDownloading(true);
   setNewHireMessage("");
 
+  let downloadedCount = 0;
+
   try {
-    for (const item of targets) {
-      try {
-        const response = await fetch(item.fileUrl as string);
-        const blob = await response.blob();
-        const safeName = `${(item.company || "미지정").replace(/[\\/:*?"<>|]/g, "_")}_${(item.name || "").replace(/[\\/:*?"<>|]/g, "_")}_${item.fileName || "배치전파일"}`;
-        const url = URL.createObjectURL(blob);
-        const link = document.createElement("a");
-        link.href = url;
-        link.download = safeName;
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
-        URL.revokeObjectURL(url);
-        await new Promise((resolve) => setTimeout(resolve, 300));
-      } catch {
-        console.log("배치전파일 다운로드 실패:", item.fileName);
+    for (const { item, files } of targets) {
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i];
+        try {
+          const response = await fetch(file.fileUrl);
+          const blob = await response.blob();
+          const suffix = files.length > 1 ? `${i + 1}_` : "";
+          const safeName = `${(item.company || "미지정").replace(/[\\/:*?"<>|]/g, "_")}_${(item.name || "").replace(/[\\/:*?"<>|]/g, "_")}_${suffix}${file.fileName || "배치전파일"}`;
+          const url = URL.createObjectURL(blob);
+          const link = document.createElement("a");
+          link.href = url;
+          link.download = safeName;
+          document.body.appendChild(link);
+          link.click();
+          document.body.removeChild(link);
+          URL.revokeObjectURL(url);
+          downloadedCount += 1;
+          await new Promise((resolve) => setTimeout(resolve, 300));
+        } catch {
+          console.log("배치전파일 다운로드 실패:", file.fileName);
+        }
       }
     }
 
-    setNewHireMessage(`${targets.length}개 파일 다운로드를 시작했습니다.`);
+    setNewHireMessage(`${downloadedCount}개 파일 다운로드를 시작했습니다.`);
 
     await writeActivityLog({
       action: "다운로드",
       page: "신규채용자 등록",
       target: isNewHireAdmin ? "전체" : newHireMyCompanyName,
-      detail: `배치전 파일 일괄 다운로드 / ${newHireSelectedDate} / ${targets.length}건`,
+      detail: `배치전 파일 일괄 다운로드 / ${newHireSelectedDate} / ${downloadedCount}건`,
     });
   } catch (error) {
     console.log("NEW HIRE BULK DOWNLOAD ERROR:", error);
@@ -13025,16 +13076,33 @@ const myComplete = myImageTarget &&
                 </div>
 
                 <div className="space-y-1">
-                  <label className="text-xs font-medium text-slate-600">배치전파일 (사진/PDF)</label>
+                  <label className="text-xs font-medium text-slate-600">배치전파일 (사진/PDF, 여러 장 가능)</label>
                   <Input
                     key={newHireFileInputKey}
                     type="file"
                     accept="image/*,.pdf"
-                    onChange={handleSelectNewHireFile}
+                    multiple
+                    onChange={handleSelectNewHireFiles}
                     className="h-auto py-2"
                   />
-                  {newHireFile && (
-                    <div className="truncate text-[11px] text-slate-500">선택됨: {newHireFile.name}</div>
+                  {newHireFiles.length > 0 && (
+                    <ul className="space-y-1">
+                      {newHireFiles.map((file, index) => (
+                        <li
+                          key={`${file.name}-${index}`}
+                          className="flex items-center justify-between gap-2 text-[11px] text-slate-500"
+                        >
+                          <span className="truncate">선택됨: {file.name}</span>
+                          <button
+                            type="button"
+                            onClick={() => removeNewHireFileAt(index)}
+                            className="shrink-0 rounded-full border border-slate-300 px-2 py-0.5 text-slate-500 hover:bg-slate-100"
+                          >
+                            제거
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
                   )}
                 </div>
               </div>
@@ -13156,15 +13224,23 @@ const myComplete = myImageTarget &&
                       <div>생년월일: {item.birthDate || "-"}</div>
                       <div>직종(작업내용): {item.jobType || "-"}</div>
                       <div>취급화학물질: {item.chemicals || "-"}</div>
-                      <div>
-                        배치전파일:{" "}
-                        {item.fileUrl ? (
-                          <a href={item.fileUrl} target="_blank" rel="noreferrer" className="text-blue-600 underline">
-                            파일보기
-                          </a>
-                        ) : (
-                          "-"
-                        )}
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span>배치전파일:</span>
+                        {(() => {
+                          const files = getNewHireFiles(item);
+                          if (files.length === 0) return "-";
+                          return files.map((file, index) => (
+                            <a
+                              key={file.storagePath || `${file.fileUrl}-${index}`}
+                              href={file.fileUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="text-blue-600 underline"
+                            >
+                              파일{files.length > 1 ? index + 1 : ""}
+                            </a>
+                          ));
+                        })()}
                       </div>
                     </div>
 
@@ -13267,18 +13343,23 @@ const myComplete = myImageTarget &&
                           <td className="border border-slate-300 px-3 py-2 align-top">{item.chemicals || "-"}</td>
 
                           <td className="border border-slate-300 px-3 py-2 align-top">
-                            {item.fileUrl ? (
-                              <a
-                                href={item.fileUrl}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="text-blue-600 underline"
-                              >
-                                파일보기
-                              </a>
-                            ) : (
-                              "-"
-                            )}
+                            <div className="flex flex-wrap items-center gap-2">
+                              {(() => {
+                                const files = getNewHireFiles(item);
+                                if (files.length === 0) return "-";
+                                return files.map((file, index) => (
+                                  <a
+                                    key={file.storagePath || `${file.fileUrl}-${index}`}
+                                    href={file.fileUrl}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="text-blue-600 underline"
+                                  >
+                                    파일{files.length > 1 ? index + 1 : ""}
+                                  </a>
+                                ));
+                              })()}
+                            </div>
                           </td>
 
                           <td className="border border-slate-300 px-3 py-2 text-center">
