@@ -11906,56 +11906,7 @@ const renderPortfolioPage = () => {
 
         {slide.type === "overlayWithTable" && (
   <div className="flex h-full w-full items-center justify-center overflow-hidden bg-white p-4">
-  <div className="flex w-full max-h-full flex-col gap-3 lg:flex-row lg:items-stretch">
-    <div className="lg:w-3/5">
-      {renderOverlayImage(dabsImages?.highRisk, true, "highRisk", false, true, false, true)}
-    </div>
-
-    <div className="flex min-h-0 flex-col lg:w-2/5">
-      <div className="min-h-0 flex-1 overflow-auto rounded-xl border border-slate-300">
-        <table className="w-full table-fixed border-collapse text-lg">
-          <colgroup>
-            <col style={{ width: "10%" }} />
-            <col style={{ width: "10%" }} />
-            <col style={{ width: "40%" }} />
-            <col style={{ width: "40%" }} />
-          </colgroup>
-
-          <thead>
-            <tr className="bg-slate-100 text-slate-700">
-              <th className="border border-slate-300 px-3 py-2 text-center">위치</th>
-              <th className="border border-slate-300 px-3 py-2 text-center">업체명</th>
-              <th className="border border-slate-300 px-3 py-2 text-center">작업내용</th>
-              <th className="border border-slate-300 px-3 py-2 text-center">안전대책</th>
-            </tr>
-          </thead>
-
-          <tbody>
-            {(slide.highRiskTableItems || []).length === 0 ? (
-              <tr>
-                <td colSpan={4} className="border border-slate-300 px-3 py-4 text-center text-slate-300">
-                  입력된 내용이 없습니다.
-                </td>
-              </tr>
-            ) : (
-              (slide.highRiskTableItems || []).map((item) => (
-                <tr key={item.id}>
-                  <td className="border border-slate-300 px-3 py-2 align-top break-all">{item.building}</td>
-                  <td className="border border-slate-300 px-3 py-2 align-top break-all">{item.company}</td>
-                  <td className="border border-slate-300 px-3 py-2 align-top whitespace-pre-wrap break-all">
-                    {item.content}
-                  </td>
-                  <td className="border border-slate-300 px-3 py-2 align-top whitespace-pre-wrap break-all">
-                    {item.safety}
-                  </td>
-                </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-      </div>
-    </div>
-  </div>
+    {renderOverlayImage(dabsImages?.highRisk, true, "highRisk", false, true, false, true)}
   </div>
 )}
 
