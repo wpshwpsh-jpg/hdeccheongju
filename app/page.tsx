@@ -5,6 +5,7 @@ import { getFirebaseServices } from "@/lib/firebase";
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type ButtonHTMLAttributes, type InputHTMLAttributes, type TextareaHTMLAttributes } from "react";
 import { motion } from "framer-motion";
 import { toJpeg } from "html-to-image";
+import JSZip from "jszip";
 import {
   CalendarDays,
   Check,
@@ -4960,6 +4961,7 @@ const handleDownloadPortfolioImages = async (lang: string = "ko") => {
   }
 
   const langSuffix = lang === "ko" ? "" : `-${lang}`;
+  const previousPage = currentPage;
 
   setIsExportingPortfolioImages(true);
   setIsCapturingImage(true);
@@ -4968,6 +4970,9 @@ const handleDownloadPortfolioImages = async (lang: string = "ko") => {
   await waitForNextPaint();
 
   try {
+    const zip = new JSZip();
+    let capturedCount = 0;
+
     for (let index = 0; index < portfolioSlides.length; index += 1) {
       setPortfolioSlideIndex(index);
       await waitForNextPaint();
@@ -4999,15 +5004,26 @@ const handleDownloadPortfolioImages = async (lang: string = "ko") => {
 
       restoreTranslation?.();
 
-      const link = document.createElement("a");
-      link.href = image;
-      link.download = `${String(index + 1).padStart(2, "0")}-${safeLabel}-${selectedDate}${langSuffix}.jpg`;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-
-      await new Promise((resolve) => setTimeout(resolve, 200));
+      const base64Data = image.split(",")[1] || "";
+      const fileName = `${String(index + 1).padStart(2, "0")}-${safeLabel}${langSuffix}.jpg`;
+      zip.file(fileName, base64Data, { base64: true });
+      capturedCount += 1;
     }
+
+    if (capturedCount === 0) {
+      alert("저장할 발표 페이지가 없습니다.");
+      return;
+    }
+
+    const zipBlob = await zip.generateAsync({ type: "blob" });
+    const zipUrl = URL.createObjectURL(zipBlob);
+    const zipLink = document.createElement("a");
+    zipLink.href = zipUrl;
+    zipLink.download = `DABS_이미지_${selectedDate}${langSuffix}.zip`;
+    document.body.appendChild(zipLink);
+    zipLink.click();
+    document.body.removeChild(zipLink);
+    URL.revokeObjectURL(zipUrl);
   } catch (error) {
     console.log("PORTFOLIO IMAGE DOWNLOAD ERROR:", error);
     alert("발표 이미지 저장 중 오류가 발생했습니다. 콘솔을 확인하세요.");
@@ -5015,7 +5031,7 @@ const handleDownloadPortfolioImages = async (lang: string = "ko") => {
     setIsExportingPortfolioImages(false);
 setIsCapturingImage(false);
 setIsTranslatingDownload(false);
-setCurrentPage("menu");
+setCurrentPage(previousPage === "portfolio" ? "menu" : previousPage);
 setPortfolioSlideIndex(0);
   }
 };
@@ -5723,8 +5739,11 @@ const handleBulkDownloadNewHireFiles = async () => {
   setNewHireMessage("");
 
   let downloadedCount = 0;
+  const usedNames = new Set<string>();
 
   try {
+    const zip = new JSZip();
+
     for (const { item, files } of targets) {
       for (let i = 0; i < files.length; i++) {
         const file = files[i];
@@ -5732,30 +5751,55 @@ const handleBulkDownloadNewHireFiles = async () => {
           const response = await fetch(file.fileUrl);
           const blob = await response.blob();
           const suffix = files.length > 1 ? `${i + 1}_` : "";
-          const safeName = `${(item.company || "미지정").replace(/[\\/:*?"<>|]/g, "_")}_${(item.name || "").replace(/[\\/:*?"<>|]/g, "_")}_${suffix}${file.fileName || "배치전파일"}`;
-          const url = URL.createObjectURL(blob);
-          const link = document.createElement("a");
-          link.href = url;
-          link.download = safeName;
-          document.body.appendChild(link);
-          link.click();
-          document.body.removeChild(link);
-          URL.revokeObjectURL(url);
+          let safeName = `${(item.company || "미지정").replace(/[\\/:*?"<>|]/g, "_")}_${(item.name || "").replace(/[\\/:*?"<>|]/g, "_")}_${suffix}${file.fileName || "배치전파일"}`;
+
+          // 같은 이름의 파일이 이미 zip 안에 있으면 겹치지 않도록 번호를 붙인다.
+          if (usedNames.has(safeName)) {
+            const dotIndex = safeName.lastIndexOf(".");
+            let dedupeIndex = 2;
+            let candidate = safeName;
+            while (usedNames.has(candidate)) {
+              candidate =
+                dotIndex > 0
+                  ? `${safeName.slice(0, dotIndex)}_${dedupeIndex}${safeName.slice(dotIndex)}`
+                  : `${safeName}_${dedupeIndex}`;
+              dedupeIndex += 1;
+            }
+            safeName = candidate;
+          }
+          usedNames.add(safeName);
+
+          zip.file(safeName, blob);
           downloadedCount += 1;
-          await new Promise((resolve) => setTimeout(resolve, 300));
         } catch {
           console.log("배치전파일 다운로드 실패:", file.fileName);
         }
       }
     }
 
-    setNewHireMessage(`${downloadedCount}개 파일 다운로드를 시작했습니다.`);
+    if (downloadedCount === 0) {
+      setNewHireMessage("다운로드할 배치전 파일이 없습니다.");
+      setNewHireBulkDownloading(false);
+      return;
+    }
+
+    const zipBlob = await zip.generateAsync({ type: "blob" });
+    const zipUrl = URL.createObjectURL(zipBlob);
+    const zipLink = document.createElement("a");
+    zipLink.href = zipUrl;
+    zipLink.download = `${newHireSelectedDate}.zip`;
+    document.body.appendChild(zipLink);
+    zipLink.click();
+    document.body.removeChild(zipLink);
+    URL.revokeObjectURL(zipUrl);
+
+    setNewHireMessage(`${downloadedCount}개 파일을 압축하여 다운로드했습니다.`);
 
     await writeActivityLog({
       action: "다운로드",
       page: "신규채용자 등록",
       target: isNewHireAdmin ? "전체" : newHireMyCompanyName,
-      detail: `배치전 파일 일괄 다운로드 / ${newHireSelectedDate} / ${downloadedCount}건`,
+      detail: `배치전 파일 일괄 다운로드(압축) / ${newHireSelectedDate} / ${downloadedCount}건`,
     });
   } catch (error) {
     console.log("NEW HIRE BULK DOWNLOAD ERROR:", error);
@@ -10282,6 +10326,14 @@ return (
       이미지 다운로드
     </Button>
 
+    <Button
+      variant="outline"
+      onClick={() => requestImageDownload((lang) => handleDownloadPortfolioImages(lang))}
+      disabled={isExportingPortfolioImages}
+    >
+      {isExportingPortfolioImages ? "압축 중..." : "하위탭 이미지 일괄 다운로드"}
+    </Button>
+
     <Button variant="outline" onClick={() => setCurrentPage("menu")}>
       메뉴로 돌아가기
     </Button>
@@ -12991,7 +13043,7 @@ const myComplete = myImageTarget &&
       <div className="flex flex-wrap justify-between gap-3">
         <div className="flex flex-wrap gap-2">
           <Button variant="outline" onClick={handleBulkDownloadNewHireFiles} disabled={newHireBulkDownloading}>
-            {newHireBulkDownloading ? "다운로드 중..." : "배치전 파일 일괄 다운로드"}
+            {newHireBulkDownloading ? "압축 중..." : "배치전 파일 일괄 다운로드"}
           </Button>
         </div>
 
