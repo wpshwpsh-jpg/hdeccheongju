@@ -10185,7 +10185,7 @@ const renderEditPopups = () => (
         onClick={() => setManualPopup(null)}
       >
         <div
-          className="flex max-h-[95vh] w-full max-w-[1344px] flex-col overflow-hidden rounded-3xl bg-white shadow-2xl"
+          className="flex h-[80vh] w-[80vw] flex-col overflow-hidden rounded-3xl bg-white shadow-2xl"
           onClick={(e) => e.stopPropagation()}
         >
           <div className="flex items-center justify-between gap-3 border-b border-slate-200 p-4">
