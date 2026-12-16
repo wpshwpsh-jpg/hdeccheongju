@@ -12619,6 +12619,7 @@ const myComplete = myImageTarget &&
   const renderEducationPage = () => (
     <div className="space-y-4 sm:space-y-6">
       {renderTopBar()}
+{renderEditPopups()}
 {editEntryPopup.open && (
   <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 p-3 sm:items-center sm:p-4">
     <div className="w-full max-w-sm rounded-3xl bg-white p-4 shadow-2xl sm:p-6">
@@ -12767,6 +12768,7 @@ const myComplete = myImageTarget &&
   const renderRiskMeetingPage = () => (
     <div className="space-y-4 sm:space-y-6">
       {renderTopBar()}
+{renderEditPopups()}
 {editRiskMeetingPopup.open && (
   <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 p-3 sm:items-center sm:p-4">
     <div className="w-full max-w-sm rounded-3xl bg-white p-4 shadow-2xl sm:p-6">
@@ -12914,6 +12916,7 @@ const myComplete = myImageTarget &&
   const renderNewHirePage = () => (
     <div className="space-y-4 sm:space-y-6">
       {renderTopBar()}
+      {renderEditPopups()}
 
       {editNewHirePopup.open && (
         <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 p-3 sm:items-center sm:p-4">
@@ -13495,6 +13498,7 @@ const myComplete = myImageTarget &&
 const renderActivityLogPage = () => (
   <div className="space-y-4 sm:space-y-6">
     {renderTopBar()}
+    {renderEditPopups()}
 
     <div className="flex flex-wrap justify-between gap-3">
       <Button variant="outline" onClick={() => setCurrentPage("menu")}>
@@ -13599,6 +13603,7 @@ const renderActivityLogPage = () => (
 const renderApprovalPage = () => (
     <div className="space-y-4 sm:space-y-6">
       {renderTopBar()}
+      {renderEditPopups()}
 
       <div className="flex flex-wrap justify-between gap-3">
         <Button variant="outline" onClick={() => setCurrentPage("menu")}>
@@ -13733,6 +13738,7 @@ const renderApprovalPage = () => (
 const renderSupplementWorkPage = () => (
   <div className="space-y-4 sm:space-y-6">
     {renderTopBar()}
+    {renderEditPopups()}
 
     {editSupplementNightMorningPopup.open && (
   <div className="fixed inset-0 z-[120] flex items-end justify-center bg-black/40 p-3 sm:items-center sm:p-4">
