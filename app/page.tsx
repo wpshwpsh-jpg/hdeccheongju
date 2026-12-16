@@ -4854,26 +4854,104 @@ const collectTranslatableTextNodes = (root: HTMLElement): Text[] => {
   return nodes;
 };
 
-// 서버의 /api/translate 라우트를 통해 문자열 목록을 일괄 번역.
-// 실패하거나 target이 "ko"이면 원문을 그대로 반환.
-const translateTextList = async (texts: string[], target: string): Promise<string[]> => {
-  if (target === "ko" || texts.length === 0) return texts;
+// 번역 대상 언어 코드 매핑 (구글 번역 비공식 엔드포인트 기준).
+const TRANSLATE_TARGET_MAP: Record<string, string> = {
+  en: "en",
+  zh: "zh-CN",
+  vi: "vi",
+  my: "my",
+};
+
+// 구글 번역 비공식(무료) 엔드포인트를 "브라우저에서 직접" 호출해 한 문장을 번역.
+// 예전에는 서버(Vercel 함수)를 통해서만 호출했는데, Vercel 서버리스 함수의 공용 IP가
+// 구글 쪽에서 종종 차단/제한되면서 번역이 조용히 실패하고 원문(한국어) 그대로
+// 반환되는 문제가 있었다. 실제 사용자 브라우저에서 직접 호출하면 이 문제가 없어
+// 1순위 경로로 사용한다.
+const translateOneDirect = async (text: string, targetLang: string): Promise<string | null> => {
+  const trimmed = text.trim();
+  if (!trimmed) return text;
+
+  const truncated = trimmed.length > 2000 ? trimmed.slice(0, 2000) : trimmed;
+  const url =
+    "https://translate.googleapis.com/translate_a/single" +
+    `?client=gtx&sl=ko&tl=${encodeURIComponent(targetLang)}&dt=t&q=${encodeURIComponent(truncated)}`;
+
+  const res = await fetch(url);
+  if (!res.ok) return null;
+
+  const data = await res.json();
+  const segments = Array.isArray(data) ? (data[0] as unknown) : null;
+  if (!Array.isArray(segments)) return null;
+
+  const translated = segments
+    .map((segment) => (Array.isArray(segment) ? segment[0] : ""))
+    .filter((part): part is string => typeof part === "string")
+    .join("");
+
+  return translated || null;
+};
+
+// 브라우저 직접 호출이 막혔을 때를 대비한 2순위 경로: 서버의 /api/translate 라우트.
+const translateOneViaServer = async (text: string, target: string): Promise<string | null> => {
   try {
     const res = await fetch("/api/translate", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ texts, target }),
+      body: JSON.stringify({ texts: [text], target }),
     });
-    if (!res.ok) return texts;
+    if (!res.ok) return null;
     const data = await res.json();
-    if (!Array.isArray(data?.translations) || data.translations.length !== texts.length) return texts;
-    return data.translations.map((value: unknown, index: number) =>
-      typeof value === "string" && value.trim() ? value : texts[index]
-    );
-  } catch (error) {
-    console.log("TRANSLATE API ERROR:", error);
-    return texts;
+    const value = Array.isArray(data?.translations) ? data.translations[0] : null;
+    return typeof value === "string" && value.trim() ? value : null;
+  } catch {
+    return null;
   }
+};
+
+// 문자열 목록을 선택한 언어로 일괄 번역.
+// 1순위: 브라우저에서 구글 번역 엔드포인트 직접 호출. 2순위: 서버 프록시 재시도.
+// 둘 다 실패하면 원문을 그대로 반환. target이 "ko"이면 번역 없이 원문 그대로 반환.
+const translateTextList = async (texts: string[], target: string): Promise<string[]> => {
+  if (target === "ko" || texts.length === 0) return texts;
+  const targetLang = TRANSLATE_TARGET_MAP[target];
+  if (!targetLang) return texts;
+
+  const CONCURRENCY = 5;
+  const results = new Array<string>(texts.length);
+  let nextIndex = 0;
+
+  const worker = async () => {
+    while (true) {
+      const index = nextIndex;
+      nextIndex += 1;
+      if (index >= texts.length) return;
+
+      const original = texts[index];
+
+      try {
+        const direct = await translateOneDirect(original, targetLang);
+        if (direct) {
+          results[index] = direct;
+          continue;
+        }
+      } catch (error) {
+        console.log("TRANSLATE DIRECT ERROR:", error);
+      }
+
+      try {
+        const viaServer = await translateOneViaServer(original, target);
+        results[index] = viaServer ?? original;
+      } catch (error) {
+        console.log("TRANSLATE SERVER FALLBACK ERROR:", error);
+        results[index] = original;
+      }
+    }
+  };
+
+  const workers = Array.from({ length: Math.min(CONCURRENCY, texts.length) }, () => worker());
+  await Promise.all(workers);
+
+  return results;
 };
 
 // target 영역의 텍스트를 선택한 언어로 임시 치환하고,
