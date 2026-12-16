@@ -4809,6 +4809,29 @@ const DOWNLOAD_LANGUAGES: Array<{ code: string; label: string }> = [
   { code: "my", label: "မြန်မာ (미얀마어)" },
 ];
 
+// "하위탭 이미지 일괄 다운로드" / "발표 이미지 저장" 버튼의 대상 탭.
+// 동별 상세도(buildingDetail)는 건물을 먼저 선택해야 하는 구조라 제외한다.
+const EXPORT_DABS_TAB_KEYS = [
+  "highRisk",
+  "equipmentFlow",
+  "archWork",
+  "mepWork",
+  "fireWork",
+  "materialsAfter0",
+  "materialsAfter1",
+  "soloWorker",
+];
+
+// "전체 언어 통합 다운로드" 버튼의 대상 탭 (사용자 지정: 자재반입/동별 상세도는 제외).
+const INTEGRATED_LANGUAGE_TAB_KEYS = [
+  "highRisk",
+  "equipmentFlow",
+  "archWork",
+  "mepWork",
+  "fireWork",
+  "soloWorker",
+];
+
 // 캡처 대상(target) 아래의 번역 가능한 텍스트 노드를 모두 수집.
 // script/style 태그 내부, 공백뿐인 텍스트는 제외.
 const collectTranslatableTextNodes = (root: HTMLElement): Text[] => {
@@ -4964,18 +4987,47 @@ const waitForNextPaint = async () => {
   await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
 };
 
-const handleDownloadPortfolioImages = async (lang: string = "ko") => {
-  if (portfolioSlides.length === 0) {
-    alert("저장할 발표 페이지가 없습니다.");
-    return;
+// DABS 메인 편집 화면(dabsCaptureRef)을 현재 탭 그대로, 선택한 언어로 캡처한다.
+// 발표 모드용 슬라이드(portfolioSlides)처럼 표 내용이 많다고 여러 장으로 쪼개지 않고,
+// 그 탭에 보이는 전체 내용을 세로로 긴 이미지 1장으로 캡처한다.
+const captureDabsCaptureJpeg = async (lang: string): Promise<string | null> => {
+  const target = dabsCaptureRef.current;
+  if (!target) return null;
+
+  let restoreTranslation: (() => void) | null = null;
+  if (lang !== "ko") {
+    setIsTranslatingDownload(true);
+    restoreTranslation = await applyTemporaryTranslation(target, lang);
+    setIsTranslatingDownload(false);
+    await waitForNextPaint();
   }
 
+  try {
+    const image = await toJpeg(target, {
+      cacheBust: true,
+      quality: 0.9,
+      pixelRatio: 1,
+      backgroundColor: "#ffffff",
+      style: {
+        backgroundColor: "#ffffff",
+      },
+    });
+    return image;
+  } finally {
+    restoreTranslation?.();
+  }
+};
+
+// "하위탭 이미지 일괄 다운로드" / "발표 이미지 저장": DABS 주요 탭을 순서대로 돌며
+// 탭마다(표 내용이 많아도) 딱 1장씩만 캡처해서 zip 하나로 묶어 다운로드한다.
+const handleDownloadPortfolioImages = async (lang: string = "ko") => {
   const langSuffix = lang === "ko" ? "" : `-${lang}`;
   const previousPage = currentPage;
+  const previousDabsTabIndex = dabsTabIndex;
 
   setIsExportingPortfolioImages(true);
   setIsCapturingImage(true);
-  setCurrentPage("portfolio");
+  setCurrentPage("dabs");
 
   await waitForNextPaint();
 
@@ -4983,45 +5035,27 @@ const handleDownloadPortfolioImages = async (lang: string = "ko") => {
     const zip = new JSZip();
     let capturedCount = 0;
 
-    for (let index = 0; index < portfolioSlides.length; index += 1) {
-      setPortfolioSlideIndex(index);
+    for (const tabKey of EXPORT_DABS_TAB_KEYS) {
+      const tabIndex = dabsTabs.findIndex((tab) => tab.key === tabKey);
+      if (tabIndex === -1) continue;
+      const tab = dabsTabs[tabIndex];
+
+      setDabsTabIndex(tabIndex);
+      await waitForNextPaint();
       await waitForNextPaint();
 
-      const target = portfolioCaptureRef.current;
-
-      if (!target) continue;
-
-      const slide = portfolioSlides[index];
-      const safeLabel = String(slide.label || `page-${index + 1}`).replace(/[\\/:*?"<>|]/g, "-");
-
-      let restoreTranslation: (() => void) | null = null;
-      if (lang !== "ko") {
-        setIsTranslatingDownload(true);
-        restoreTranslation = await applyTemporaryTranslation(target, lang);
-        setIsTranslatingDownload(false);
-        await waitForNextPaint();
-      }
-
-      const image = await toJpeg(target, {
-        cacheBust: true,
-        quality: 0.9,
-        pixelRatio: 1,
-        backgroundColor: "#ffffff",
-        style: {
-          backgroundColor: "#ffffff",
-        },
-      });
-
-      restoreTranslation?.();
+      const image = await captureDabsCaptureJpeg(lang);
+      if (!image) continue;
 
       const base64Data = image.split(",")[1] || "";
-      const fileName = `${String(index + 1).padStart(2, "0")}-${safeLabel}${langSuffix}.jpg`;
+      const safeLabel = String(tab.label || tabKey).replace(/[\\/:*?"<>|]/g, "-");
+      const fileName = `${safeLabel}${langSuffix}.jpg`;
       zip.file(fileName, base64Data, { base64: true });
       capturedCount += 1;
     }
 
     if (capturedCount === 0) {
-      alert("저장할 발표 페이지가 없습니다.");
+      alert("저장할 이미지가 없습니다.");
       return;
     }
 
@@ -5039,10 +5073,113 @@ const handleDownloadPortfolioImages = async (lang: string = "ko") => {
     alert("발표 이미지 저장 중 오류가 발생했습니다. 콘솔을 확인하세요.");
   } finally {
     setIsExportingPortfolioImages(false);
-setIsCapturingImage(false);
-setIsTranslatingDownload(false);
-setCurrentPage(previousPage === "portfolio" ? "menu" : previousPage);
-setPortfolioSlideIndex(0);
+    setIsCapturingImage(false);
+    setIsTranslatingDownload(false);
+    setCurrentPage(previousPage);
+    setDabsTabIndex(previousDabsTabIndex);
+  }
+};
+
+// "이 탭 전체 언어 통합 다운로드": 탭 전환 없이, 지금 보고 있는 탭 1개를
+// 지원하는 모든 언어(5개)로 각각 캡처해서 zip 하나로 묶어 다운로드한다.
+const handleDownloadTabAllLanguages = async () => {
+  setIsExportingPortfolioImages(true);
+  setIsCapturingImage(true);
+
+  try {
+    const zip = new JSZip();
+    let capturedCount = 0;
+    const safeLabel = String(activeDabsTab.label || activeDabsKey).replace(/[\\/:*?"<>|]/g, "-");
+
+    for (const option of DOWNLOAD_LANGUAGES) {
+      const image = await captureDabsCaptureJpeg(option.code);
+      if (!image) continue;
+
+      const base64Data = image.split(",")[1] || "";
+      const langSuffix = option.code === "ko" ? "" : `-${option.code}`;
+      zip.file(`${safeLabel}${langSuffix}.jpg`, base64Data, { base64: true });
+      capturedCount += 1;
+    }
+
+    if (capturedCount === 0) {
+      alert("저장할 이미지가 없습니다.");
+      return;
+    }
+
+    const zipBlob = await zip.generateAsync({ type: "blob" });
+    const zipUrl = URL.createObjectURL(zipBlob);
+    const zipLink = document.createElement("a");
+    zipLink.href = zipUrl;
+    zipLink.download = `${safeLabel}_${selectedDate}_전체언어.zip`;
+    document.body.appendChild(zipLink);
+    zipLink.click();
+    document.body.removeChild(zipLink);
+    URL.revokeObjectURL(zipUrl);
+  } catch (error) {
+    console.log("TAB ALL LANGUAGES DOWNLOAD ERROR:", error);
+    alert("이미지 저장 중 오류가 발생했습니다. 콘솔을 확인하세요.");
+  } finally {
+    setIsExportingPortfolioImages(false);
+    setIsCapturingImage(false);
+    setIsTranslatingDownload(false);
+  }
+};
+
+// "전체 언어 통합 다운로드": 지정된 주요 탭들을 순서대로 돌며, 탭마다 모든 언어를
+// 각각 캡처해서(탭 수 x 언어 수) zip 하나로 묶어 한 번에 다운로드한다.
+const handleDownloadAllTabsAllLanguages = async () => {
+  const previousDabsTabIndex = dabsTabIndex;
+
+  setIsExportingPortfolioImages(true);
+  setIsCapturingImage(true);
+
+  try {
+    const zip = new JSZip();
+    let capturedCount = 0;
+
+    for (const tabKey of INTEGRATED_LANGUAGE_TAB_KEYS) {
+      const tabIndex = dabsTabs.findIndex((tab) => tab.key === tabKey);
+      if (tabIndex === -1) continue;
+      const tab = dabsTabs[tabIndex];
+      const safeLabel = String(tab.label || tabKey).replace(/[\\/:*?"<>|]/g, "-");
+
+      setDabsTabIndex(tabIndex);
+      await waitForNextPaint();
+      await waitForNextPaint();
+
+      for (const option of DOWNLOAD_LANGUAGES) {
+        const image = await captureDabsCaptureJpeg(option.code);
+        if (!image) continue;
+
+        const base64Data = image.split(",")[1] || "";
+        const langSuffix = option.code === "ko" ? "" : `-${option.code}`;
+        zip.file(`${safeLabel}${langSuffix}.jpg`, base64Data, { base64: true });
+        capturedCount += 1;
+      }
+    }
+
+    if (capturedCount === 0) {
+      alert("저장할 이미지가 없습니다.");
+      return;
+    }
+
+    const zipBlob = await zip.generateAsync({ type: "blob" });
+    const zipUrl = URL.createObjectURL(zipBlob);
+    const zipLink = document.createElement("a");
+    zipLink.href = zipUrl;
+    zipLink.download = `DABS_전체언어_${selectedDate}.zip`;
+    document.body.appendChild(zipLink);
+    zipLink.click();
+    document.body.removeChild(zipLink);
+    URL.revokeObjectURL(zipUrl);
+  } catch (error) {
+    console.log("ALL TABS ALL LANGUAGES DOWNLOAD ERROR:", error);
+    alert("이미지 저장 중 오류가 발생했습니다. 콘솔을 확인하세요.");
+  } finally {
+    setIsExportingPortfolioImages(false);
+    setIsCapturingImage(false);
+    setIsTranslatingDownload(false);
+    setDabsTabIndex(previousDabsTabIndex);
   }
 };
 
@@ -10360,6 +10497,22 @@ return (
       disabled={isExportingPortfolioImages}
     >
       {isExportingPortfolioImages ? "압축 중..." : "하위탭 이미지 일괄 다운로드"}
+    </Button>
+
+    <Button
+      variant="outline"
+      onClick={() => handleDownloadTabAllLanguages()}
+      disabled={isExportingPortfolioImages}
+    >
+      {isExportingPortfolioImages ? "압축 중..." : "이 탭 전체 언어 다운로드"}
+    </Button>
+
+    <Button
+      variant="outline"
+      onClick={() => handleDownloadAllTabsAllLanguages()}
+      disabled={isExportingPortfolioImages}
+    >
+      {isExportingPortfolioImages ? "압축 중..." : "전체 언어 통합 다운로드"}
     </Button>
 
     <Button variant="outline" onClick={() => setCurrentPage("menu")}>
