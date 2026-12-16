@@ -122,6 +122,16 @@ const DABS_MANUAL_GIF: Record<string, string> = {
 };
 const SOLO_WORKER_MANUAL_GIF = "/manuals/manual-soloworker.gif";
 
+const MENU_MANUAL_GIF: Record<string, string> = {
+  education: "/manuals/manual-education.gif",
+  riskMeeting: "/manuals/manual-riskmeeting.gif",
+  heatwave: "/manuals/manual-heatwave.gif",
+  supplementWork: "/manuals/manual-supplementwork.gif",
+  newHire: "/manuals/manual-newhire.gif",
+  approval: "/manuals/manual-approval.gif",
+  activityLog: "/manuals/manual-activitylog.gif",
+};
+
 const EQUIPMENT_OPTIONS = [  { value: "concrete_pump_truck", label: "콘크리트 펌프카" },
   { value: "concrete_mixer_truck", label: "콘크리트 믹서트럭" },
   { value: "excavator", label: "굴착기" },
@@ -8148,6 +8158,24 @@ handleAddEquipmentArrowPoint(point);
     <p className="mt-1 hidden text-sm text-slate-500 sm:block">
       로그인 후 원하는 메뉴를 선택해 이동하세요.
     </p>
+
+    {MENU_MANUAL_GIF[currentPage] && (
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        className="mt-2 gap-1 text-xs"
+        onClick={() =>
+          setManualPopup({
+            src: MENU_MANUAL_GIF[currentPage],
+            label: menuItems.find((item) => item.key === currentPage)?.title || "",
+          })
+        }
+      >
+        <HelpCircle className="h-3.5 w-3.5" />
+        사용 매뉴얼
+      </Button>
+    )}
   </div>
 
   <Card className="w-[190px] shrink-0 rounded-xl border-0 shadow-sm md:w-auto md:rounded-2xl">
