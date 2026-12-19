@@ -4138,11 +4138,11 @@ useEffect(() => {
   { key: "highRisk", label: "고위험작업" },
   { key: "buildingDetail", label: "동별 상세도" },
   { key: "equipmentFlow", label: "장비동선" },
+  { key: "materialsAfter1", label: `${formatShortDate(selectedDatePlusOne)} 자재반입` },
   { key: "archWork", label: "건축토목 작업" },
   { key: "mepWork", label: "기전부 작업" },
   { key: "fireWork", label: "화기작업" },
   { key: "materialsAfter0", label: `${formatShortDate(selectedDatePlusZero)} 자재반입` },
-  { key: "materialsAfter1", label: `${formatShortDate(selectedDatePlusOne)} 자재반입` },
   { key: "soloWorker", label: "단독작업자" },
 ], [selectedDatePlusZero, selectedDatePlusOne]);
 
